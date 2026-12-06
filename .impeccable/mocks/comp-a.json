@@ -1,0 +1,8 @@
+{
+  "id": "comp-a",
+  "title": "Composition A: Open Typographic Band + Tonal Toggles",
+  "direction": "2e0fbf1e",
+  "viewport": "9:16 portrait Android",
+  "prompt": "Flat monochrome-on-white Material 3 Android UI for Chero: borderless open white status band with ACTIVE dot, Ready for TikTok, asymmetric Open TikTok + Pause buttons (10dp corners), borderless 3-column inline telemetry strip, single #F4F5F7 tonal container for 5 Chores Mode toggles with zero dividers, flat white 3-tab bottom bar with Lucide icons.",
+  "approved": true
+}

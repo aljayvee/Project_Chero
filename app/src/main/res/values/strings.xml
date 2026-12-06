@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Chero</string>
+    <string name="accessibility_service_label">Chero Auto-Swipe</string>
+    <string name="quick_settings_tile_label">Chero</string>
+    <string name="accessibility_service_description">Hands-free controller for short-video and drama apps. Reads the screen in the apps you choose to move to the next episode, get past ad timers and Skip buttons, and respond to hand waves, so you can keep watching without touching your phone. Everything stays on your device.</string>
+</resources>
