@@ -6,6 +6,15 @@ Watching mini-dramas while you cook, wash clothes or clean means stopping every 
 
 Chero is free. It has no ads, no accounts and no in-app purchases, and it doesn't request internet access. Everything runs on your phone.
 
+<p align="center">
+  <img src="docs/screenshots/home.png" width="250" alt="Chero Home screen: status, Turn On Auto-Swipe button, target apps, detection mode, skip counters and quick controls, with Home, Rules and Activity in the bottom bar">
+  &nbsp;
+  <img src="docs/screenshots/settings-menu.png" width="250" alt="Settings menu sliding in from the left, grouped into Watching, Hands-free, Look &amp; sound and App, with a summary under each page">
+  &nbsp;
+  <img src="docs/screenshots/hand-gestures.png" width="250" alt="Assistive controls page open at Hand-gesture control: gesture switch, on-demand camera wake, response speed and gesture actions">
+</p>
+<p align="center"><sub>Home · Settings menu · Hand-gesture settings</sub></p>
+
 ## What it does
 
 - **Goes to the next episode on its own**: notices when an episode finishes or starts looping and moves on, tapping **Next Episode** when the app shows one.
