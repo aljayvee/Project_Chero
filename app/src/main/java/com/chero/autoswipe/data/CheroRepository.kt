@@ -2,8 +2,11 @@ package com.chero.autoswipe.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
 import android.util.AtomicFile
 import com.chero.autoswipe.engine.SleepTimerPolicy
+import com.chero.autoswipe.engine.TapHeatPoint
+import com.chero.autoswipe.engine.VisualTargetRule
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,9 +21,11 @@ import java.util.concurrent.atomic.AtomicLong
 object CheroRepository {
     private const val PREFS_NAME = "chero_prefs_v1"
     private const val DELIMITER = "\u001F"
-    const val CURRENT_LEGAL_VERSION = 1
+    const val CURRENT_LEGAL_VERSION = 3
 
     private const val KEY_MONITORING_ENABLED = "monitoring_enabled"
+    private const val KEY_THEME_MODE = "theme_mode"
+    private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
     private const val KEY_DETECTION_MODE = "detection_mode"
     private const val KEY_AUTO_SWIPE_NO_COUNTDOWN = "auto_swipe_no_countdown"
     private const val KEY_TAP_SKIP_BUTTONS = "tap_skip_buttons"
@@ -43,12 +48,46 @@ object CheroRepository {
     private const val KEY_ALLOW_ANY_APP = "allow_any_app"
     private const val KEY_AUTO_PAUSE_INTERACTING = "auto_pause_interacting"
     private const val KEY_PROXIMITY_WAVE = "proximity_wave_enabled"
+    private const val KEY_WAVE_SENSOR_MODE = "wave_sensor_mode"
+    private const val KEY_WAVE_DOUBLE_SWIPE_BACK = "wave_double_swipe_back"
+    private const val KEY_HARDWARE_KEYS_ENABLED = "hardware_keys_enabled"
+    private const val KEY_VOLUME_KEYS_CONTROL = "volume_keys_control_enabled"
+    private const val KEY_VOLUME_UP_ACTION = "volume_up_action"
+    private const val KEY_VOLUME_DOWN_ACTION = "volume_down_action"
+    private const val KEY_EXTERNAL_SWITCHES_ENABLED = "external_switches_enabled"
+    private const val KEY_SWITCH_LONG_PRESS_ACTION = "switch_long_press_action"
+    private const val KEY_SWITCH_DEBOUNCE_MS = "switch_debounce_ms"
+    private const val KEY_SWITCH_BINDINGS = "switch_bindings"
+    private const val KEY_HEAD_MOTION_ENABLED = "head_motion_enabled"
+    private const val KEY_HEAD_MOTION_SENSITIVITY = "head_motion_sensitivity"
+    private const val KEY_HEAD_TURN_RIGHT_ACTION = "head_turn_right_action"
+    private const val KEY_HEAD_TURN_LEFT_ACTION = "head_turn_left_action"
+    private const val KEY_HEAD_NOD_DOWN_ACTION = "head_nod_down_action"
+    private const val KEY_HEAD_TILT_UP_ACTION = "head_tilt_up_action"
+    private const val KEY_HAND_GESTURE_ENABLED = "hand_gesture_enabled"
+    private const val KEY_HAND_GESTURE_ON_DEMAND_WAKE = "hand_gesture_on_demand_wake"
+    private const val KEY_HAND_VOLUME_HOLD_CONTINUOUS = "hand_volume_hold_continuous"
+    private const val KEY_HAND_GESTURE_SENSITIVITY = "hand_gesture_sensitivity"
+    private const val KEY_HAND_PALM_OPEN_ACTION = "hand_palm_open_action"
+    private const val KEY_HAND_PEACE_SIGN_ACTION = "hand_peace_sign_action"
+    private const val KEY_HAND_THREE_FINGER_ACTION = "hand_three_finger_action"
+    private const val KEY_HAND_CLOSED_PALM_ACTION = "hand_closed_palm_action"
+    private const val KEY_HAND_PINCH_OUT_ACTION = "hand_pinch_out_action"
+    private const val KEY_HAND_PINCH_IN_ACTION = "hand_pinch_in_action"
+    private const val KEY_TREMOR_SAFE_WAVE = "tremor_safe_wave_enabled"
+    private const val KEY_ASSISTIVE_TOUCH_DOCK = "assistive_touch_dock_enabled"
+    private const val KEY_LOCK_OVERLAY_POSITION = "lock_overlay_position"
+    private const val KEY_TREMOR_TOUCH_DEBOUNCE_MS = "tremor_touch_debounce_ms"
+    private const val KEY_TREMOR_TOUCH_HOLD_MS = "tremor_touch_hold_ms"
     private const val KEY_EPISODE_SENSITIVITY = "episode_sensitivity"
     private const val KEY_EPISODE_VISUAL_BACKUP = "episode_visual_backup"
     private const val KEY_TAP_NEXT_EPISODE_BUTTONS = "tap_next_episode_buttons"
+    private const val KEY_EPISODE_AUTO_SCROLL_WATCH = "episode_auto_scroll_watch"
     private const val KEY_SLEEP_TIMER_LOCKS_SCREEN = "sleep_timer_locks_screen"
     private const val KEY_SLEEP_TIMER_ENDS_AT_MS = "sleep_timer_ends_at_ms"
+    private const val KEY_SLEEP_TIMER_PRESET_MINUTES = "sleep_timer_preset_minutes"
     private const val KEY_MUTE_VIDEO_ADS = "mute_video_ads"
+    private const val KEY_VISUAL_TARGETING = "visual_targeting_enabled"
     private const val KEY_APP_ACTION_PROFILES = "app_action_profiles"
     private const val KEY_LAST_ACTIVE_TARGET_PKG = "last_active_target_pkg"
     private const val KEY_TARGET_PACKAGES = "target_packages"
@@ -74,6 +113,8 @@ object CheroRepository {
 
     @Volatile
     private var prefs: SharedPreferences? = null
+    @Volatile
+    private var appContext: Context? = null
     private val logIdCounter = AtomicLong(1L)
 
     @Volatile
@@ -96,10 +137,25 @@ object CheroRepository {
     private val _capturedTexts = MutableStateFlow<List<CapturedTextItem>>(emptyList())
     val capturedTexts: StateFlow<List<CapturedTextItem>> = _capturedTexts.asStateFlow()
 
+    private val _visualTargets = MutableStateFlow<List<VisualTargetRule>>(emptyList())
+    val visualTargets: StateFlow<List<VisualTargetRule>> = _visualTargets.asStateFlow()
+
+    private val _customHandPoses = MutableStateFlow<List<CustomHandPose>>(emptyList())
+    val customHandPoses: StateFlow<List<CustomHandPose>> = _customHandPoses.asStateFlow()
+
+    private val _tapHeatPoints = MutableStateFlow<List<TapHeatPoint>>(emptyList())
+    val tapHeatPoints: StateFlow<List<TapHeatPoint>> = _tapHeatPoints.asStateFlow()
+
+    private val _pendingVisualCapture = MutableStateFlow<PendingVisualCapture?>(null)
+    val pendingVisualCapture: StateFlow<PendingVisualCapture?> = _pendingVisualCapture.asStateFlow()
+
     // Wall-clock time (System.currentTimeMillis) when the sleep timer pauses Chero; 0 = no timer.
     // Persisted so a service restart still honors a running timer.
     private val _sleepTimerEndsAtMs = MutableStateFlow(0L)
     val sleepTimerEndsAtMs: StateFlow<Long> = _sleepTimerEndsAtMs.asStateFlow()
+
+    private val _sleepTimerPresetMinutes = MutableStateFlow<Int?>(null)
+    val sleepTimerPresetMinutes: StateFlow<Int?> = _sleepTimerPresetMinutes.asStateFlow()
 
     private val _neverSkipTeachRequest = MutableStateFlow<NeverSkipTeachRequest?>(null)
     val neverSkipTeachRequest: StateFlow<NeverSkipTeachRequest?> = _neverSkipTeachRequest.asStateFlow()
@@ -109,6 +165,10 @@ object CheroRepository {
 
     private val _hasAcceptedLegalTerms = MutableStateFlow(false)
     val hasAcceptedLegalTerms: StateFlow<Boolean> = _hasAcceptedLegalTerms.asStateFlow()
+
+    /** Policy version the user last accepted; 0 if they never accepted one. */
+    private val _acceptedLegalVersion = MutableStateFlow(0)
+    val acceptedLegalVersion: StateFlow<Int> = _acceptedLegalVersion.asStateFlow()
 
     @Volatile
     private var skipMetricsState: SkipMetricsState = SkipMetricsState()
@@ -120,13 +180,16 @@ object CheroRepository {
 
     fun init(context: Context) {
         if (prefs != null) return
+        appContext = context.applicationContext
         val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
         _settings.value = loadSettings(sp)
         _sleepTimerEndsAtMs.value = sp.getLong(KEY_SLEEP_TIMER_ENDS_AT_MS, 0L).coerceAtLeast(0L)
+        val savedPreset = sp.getInt(KEY_SLEEP_TIMER_PRESET_MINUTES, 0)
+        _sleepTimerPresetMinutes.value = savedPreset.takeIf { it > 0 && _sleepTimerEndsAtMs.value > 0L }
         _hasCompletedOnboarding.value = sp.getBoolean(KEY_ONBOARDING_COMPLETED, false)
-        _hasAcceptedLegalTerms.value =
-            sp.getInt(KEY_LEGAL_ACCEPTED_VERSION, 0) >= CURRENT_LEGAL_VERSION
+        _acceptedLegalVersion.value = sp.getInt(KEY_LEGAL_ACCEPTED_VERSION, 0)
+        _hasAcceptedLegalTerms.value = _acceptedLegalVersion.value >= CURRENT_LEGAL_VERSION
         val (todayCount, totalCount) = loadSwipeCounts(sp)
         val today = LocalDate.now()
         val loadedMetrics = SkipMetricsTracker.deserialize(sp.getString(KEY_SKIP_METRICS, null))
@@ -135,6 +198,9 @@ object CheroRepository {
         _runtimeState.update {
             it.copy(swipesToday = todayCount, totalSwipes = totalCount)
         }
+        _visualTargets.value = VisualTargetStore.loadTargets(context.applicationContext)
+        _tapHeatPoints.value = VisualTargetStore.loadTapHeatPoints(context.applicationContext)
+        _customHandPoses.value = CustomHandPoseStore.loadPoses(context.applicationContext)
         loadSavedLog(context)
     }
 
@@ -194,6 +260,7 @@ object CheroRepository {
     }
 
     fun markLegalTermsAccepted() {
+        _acceptedLegalVersion.value = CURRENT_LEGAL_VERSION
         _hasAcceptedLegalTerms.value = true
         prefs?.edit()
             ?.putInt(KEY_LEGAL_ACCEPTED_VERSION, CURRENT_LEGAL_VERSION)
@@ -212,6 +279,34 @@ object CheroRepository {
         _settings.value = defaults
         prefs?.let { saveSettings(it, defaults) }
         appendLog("Settings reset to defaults")
+    }
+
+    fun addCustomHandPose(pose: CustomHandPose) {
+        val updated = (_customHandPoses.value.filterNot { it.id == pose.id } + pose)
+            .takeLast(CustomHandPoseStore.MAX_POSES)
+        _customHandPoses.value = updated
+        appContext?.let { CustomHandPoseStore.savePoses(it, updated) }
+        appendLog("Saved custom hand pose '${pose.name}' -> ${pose.action.shortLabel}")
+    }
+
+    fun updateCustomHandPoseAction(id: String, action: SwitchAction) {
+        val updated = _customHandPoses.value.map { pose ->
+            if (pose.id == id) pose.copy(action = action) else pose
+        }
+        _customHandPoses.value = updated
+        appContext?.let { CustomHandPoseStore.savePoses(it, updated) }
+    }
+
+    fun removeCustomHandPose(id: String): CustomHandPose? {
+        val removed = _customHandPoses.value.firstOrNull { it.id == id } ?: return null
+        val updated = _customHandPoses.value.filterNot { it.id == id }
+        _customHandPoses.value = updated
+        appContext?.let { CustomHandPoseStore.savePoses(it, updated) }
+        return removed
+    }
+
+    fun restoreCustomHandPose(pose: CustomHandPose) {
+        addCustomHandPose(pose)
     }
 
     fun addReadyKeyword(keyword: String) {
@@ -352,19 +447,23 @@ object CheroRepository {
     /** Starts (or restarts) the sleep timer; Chero pauses itself after [minutes]. */
     fun startSleepTimer(minutes: Int, nowMs: Long = System.currentTimeMillis()) {
         val endsAt = SleepTimerPolicy.endsAt(nowMs, minutes)
-        setSleepTimerEndsAt(endsAt)
+        setSleepTimerEndsAt(endsAt, minutes)
         appendLog("Sleep timer set: Chero pauses in ${SleepTimerPolicy.presetLabel(minutes)}")
     }
 
     fun cancelSleepTimer(log: Boolean = true) {
         if (_sleepTimerEndsAtMs.value == 0L) return
-        setSleepTimerEndsAt(0L)
+        setSleepTimerEndsAt(0L, null)
         if (log) appendLog("Sleep timer cancelled")
     }
 
-    private fun setSleepTimerEndsAt(endsAtMs: Long) {
+    private fun setSleepTimerEndsAt(endsAtMs: Long, presetMinutes: Int?) {
         _sleepTimerEndsAtMs.value = endsAtMs
-        prefs?.edit()?.putLong(KEY_SLEEP_TIMER_ENDS_AT_MS, endsAtMs)?.apply()
+        _sleepTimerPresetMinutes.value = if (endsAtMs > 0L) presetMinutes else null
+        prefs?.edit()
+            ?.putLong(KEY_SLEEP_TIMER_ENDS_AT_MS, endsAtMs)
+            ?.putInt(KEY_SLEEP_TIMER_PRESET_MINUTES, if (endsAtMs > 0L) (presetMinutes ?: 0) else 0)
+            ?.apply()
     }
 
     fun requestNeverSkipTeach(skipReason: String) {
@@ -450,6 +549,103 @@ object CheroRepository {
         }
     }
 
+    fun addVisualTarget(rule: VisualTargetRule, sourceBitmap: Bitmap? = null) {
+        val ctx = appContext
+        if (ctx != null && sourceBitmap != null) {
+            VisualTargetStore.savePreviewCrop(
+                context = ctx,
+                targetId = rule.id,
+                sourceBitmap = sourceBitmap,
+                centerXFrac = rule.centerXFrac,
+                centerYFrac = rule.centerYFrac,
+                boxWidthFrac = rule.boxWidthFrac,
+                boxHeightFrac = rule.boxHeightFrac
+            )
+        }
+        val updated = (listOf(rule) + _visualTargets.value.filterNot { it.id == rule.id }).take(24)
+        _visualTargets.value = updated
+        if (ctx != null) {
+            VisualTargetStore.saveTargets(ctx, updated)
+        }
+        val scope = rule.packageName?.substringAfterLast('.') ?: "all apps"
+        appendLog("Saved visual target \"${rule.label}\" (${rule.action.shortLabel}, $scope)")
+    }
+
+    fun removeVisualTarget(targetId: String) {
+        val updated = _visualTargets.value.filterNot { it.id == targetId }
+        _visualTargets.value = updated
+        appContext?.let { ctx ->
+            VisualTargetStore.saveTargets(ctx, updated)
+            VisualTargetStore.deletePreview(ctx, targetId)
+        }
+    }
+
+    fun restoreVisualTarget(rule: VisualTargetRule, previewBitmap: Bitmap? = null) {
+        val ctx = appContext
+        if (ctx != null && previewBitmap != null && !previewBitmap.isRecycled) {
+            VisualTargetStore.savePreviewCrop(
+                context = ctx,
+                targetId = rule.id,
+                sourceBitmap = previewBitmap,
+                centerXFrac = 0.5f,
+                centerYFrac = 0.5f,
+                boxWidthFrac = 1f,
+                boxHeightFrac = 1f
+            )
+        }
+        val updated = (listOf(rule) + _visualTargets.value.filterNot { it.id == rule.id }).take(24)
+        _visualTargets.value = updated
+        ctx?.let { VisualTargetStore.saveTargets(it, updated) }
+    }
+
+    fun recordVisualTargetHit(targetId: String) {
+        var changed = false
+        val updated = _visualTargets.value.map { rule ->
+            if (rule.id == targetId) {
+                changed = true
+                rule.copy(hitCount = rule.hitCount + 1)
+            } else rule
+        }
+        if (changed) {
+            _visualTargets.value = updated
+            appContext?.let { VisualTargetStore.saveTargets(it, updated) }
+        }
+    }
+
+    fun recordTapHeatPoint(packageName: String, xFrac: Float, yFrac: Float) {
+        val point = TapHeatPoint(
+            packageName = packageName,
+            xFrac = xFrac.coerceIn(0f, 1f),
+            yFrac = yFrac.coerceIn(0f, 1f),
+            timestampMs = System.currentTimeMillis()
+        )
+        val updated = (_tapHeatPoints.value + point).takeLast(VisualTargetStore.MAX_HEAT_POINTS)
+        _tapHeatPoints.value = updated
+        appContext?.let { VisualTargetStore.saveTapHeatPoints(it, updated) }
+    }
+
+    fun clearTapHeatPoints() {
+        _tapHeatPoints.value = emptyList()
+        appContext?.let { VisualTargetStore.saveTapHeatPoints(it, emptyList()) }
+    }
+
+    fun restoreTapHeatPoints(points: List<TapHeatPoint>) {
+        if (points.isEmpty()) return
+        val updated = (points + _tapHeatPoints.value)
+            .distinctBy { "${it.packageName}|${it.timestampMs}|${it.xFrac}|${it.yFrac}" }
+            .takeLast(VisualTargetStore.MAX_HEAT_POINTS)
+        _tapHeatPoints.value = updated
+        appContext?.let { VisualTargetStore.saveTapHeatPoints(it, updated) }
+    }
+
+    fun setPendingVisualCapture(capture: PendingVisualCapture?) {
+        _pendingVisualCapture.value = capture
+    }
+
+    fun clearPendingVisualCapture() {
+        _pendingVisualCapture.value = null
+    }
+
     fun cycleAppActionProfile(packageName: String): AppActionProfile {
         val currentProfile = TargetAppCatalog.resolveConfiguredProfile(packageName, _settings.value)
         val nextProfile = currentProfile.next()
@@ -507,11 +703,8 @@ object CheroRepository {
     fun toggleEpisodeAutoNextMode(): DetectionMode {
         var nextMode = DetectionMode.ADS_AND_EPISODES
         updateSettings { current ->
-            nextMode = if (current.detectionMode == DetectionMode.ADS_AND_EPISODES) {
-                DetectionMode.SMART_AD_COUNTDOWN
-            } else {
-                DetectionMode.ADS_AND_EPISODES
-            }
+            // Ads only -> Ads + Ep -> Ads + Ep + Shorts -> Ads only
+            nextMode = current.detectionMode.nextAutoNextMode()
             current.copy(detectionMode = nextMode)
         }
         return nextMode
@@ -523,7 +716,8 @@ object CheroRepository {
 
     fun recordSwipe(
         reason: String,
-        triggerType: SkipTriggerType = SkipTriggerType.COUNTDOWN
+        triggerType: SkipTriggerType = SkipTriggerType.COUNTDOWN,
+        isReverse: Boolean = false
     ) {
         val sp = prefs
         val todayDate = LocalDate.now()
@@ -552,9 +746,11 @@ object CheroRepository {
                 lastTriggerReason = reason
             )
         }
-        val actionVerb = when (triggerType) {
-            SkipTriggerType.SKIP_BUTTON -> "Tapped skip"
-            SkipTriggerType.EPISODE_END -> "Next episode"
+        val actionVerb = when {
+            triggerType == SkipTriggerType.SKIP_BUTTON -> "Tapped skip"
+            triggerType == SkipTriggerType.VISUAL_TARGET -> "Visual match"
+            triggerType == SkipTriggerType.EPISODE_END -> "Next episode"
+            isReverse -> "Swiped down"
             else -> "Swiped up"
         }
         appendLog("$actionVerb ($reason)", isSwipeEvent = true)
@@ -581,6 +777,17 @@ object CheroRepository {
     fun clearLogs() {
         _logs.value = emptyList()
         scheduleLogSave(delayMs = 0L) // An empty log deletes the file
+    }
+
+    fun restoreLogs(entries: List<CheroLogEntry>) {
+        if (entries.isEmpty()) return
+        _logs.update { current ->
+            (current + entries)
+                .distinctBy { it.id }
+                .sortedByDescending { it.timestampMs }
+                .take(ActivityLogCodec.MAX_ENTRIES)
+        }
+        scheduleLogSave(delayMs = 0L)
     }
 
     fun trimTransientMemory(maxLogs: Int = 15, clearCaptured: Boolean = false) {
@@ -654,8 +861,80 @@ object CheroRepository {
             ?.filter { it.isNotBlank() }
             ?: defaults.neverSkipKeywords
 
+        val waveSensorMode = runCatching {
+            val raw = sp.getString(KEY_WAVE_SENSOR_MODE, defaults.waveSensorMode.name)
+            WaveSensorMode.valueOf(raw ?: defaults.waveSensorMode.name)
+        }.getOrDefault(defaults.waveSensorMode)
+
+        val themeMode = runCatching {
+            val raw = sp.getString(KEY_THEME_MODE, defaults.themeMode.name)
+            AppThemeMode.valueOf(raw ?: defaults.themeMode.name)
+        }.getOrDefault(defaults.themeMode)
+
+        val volumeUpAction = parseSwitchAction(sp.getString(KEY_VOLUME_UP_ACTION, null), defaults.volumeUpAction)
+        val volumeDownAction = parseSwitchAction(sp.getString(KEY_VOLUME_DOWN_ACTION, null), defaults.volumeDownAction)
+        val switchLongPressAction = parseSwitchAction(
+            sp.getString(KEY_SWITCH_LONG_PRESS_ACTION, null),
+            defaults.switchLongPressAction
+        )
+        val switchBindings = if (sp.contains(KEY_SWITCH_BINDINGS)) {
+            decodeSwitchBindings(sp.getString(KEY_SWITCH_BINDINGS, null))
+        } else {
+            defaults.switchBindings
+        }
+        val headMotionSensitivity = runCatching {
+            val raw = sp.getString(KEY_HEAD_MOTION_SENSITIVITY, defaults.headMotionSensitivity.name)
+            HeadMotionSensitivity.valueOf(raw ?: defaults.headMotionSensitivity.name)
+        }.getOrDefault(defaults.headMotionSensitivity)
+        val headTurnRightAction = parseSwitchAction(
+            sp.getString(KEY_HEAD_TURN_RIGHT_ACTION, null),
+            defaults.headTurnRightAction
+        )
+        val headTurnLeftAction = parseSwitchAction(
+            sp.getString(KEY_HEAD_TURN_LEFT_ACTION, null),
+            defaults.headTurnLeftAction
+        )
+        val headNodDownAction = parseSwitchAction(
+            sp.getString(KEY_HEAD_NOD_DOWN_ACTION, null),
+            defaults.headNodDownAction
+        )
+        val headTiltUpAction = parseSwitchAction(
+            sp.getString(KEY_HEAD_TILT_UP_ACTION, null),
+            defaults.headTiltUpAction
+        )
+        val handGestureSensitivity = runCatching {
+            val raw = sp.getString(KEY_HAND_GESTURE_SENSITIVITY, defaults.handGestureSensitivity.name)
+            HandGestureSensitivity.valueOf(raw ?: defaults.handGestureSensitivity.name)
+        }.getOrDefault(defaults.handGestureSensitivity)
+        val handPalmOpenAction = parseSwitchAction(
+            sp.getString(KEY_HAND_PALM_OPEN_ACTION, null),
+            defaults.handPalmOpenAction
+        )
+        val handPeaceSignAction = parseSwitchAction(
+            sp.getString(KEY_HAND_PEACE_SIGN_ACTION, null),
+            defaults.handPeaceSignAction
+        )
+        val handThreeFingerAction = parseSwitchAction(
+            sp.getString(KEY_HAND_THREE_FINGER_ACTION, null),
+            defaults.handThreeFingerAction
+        )
+        val handClosedPalmAction = parseSwitchAction(
+            sp.getString(KEY_HAND_CLOSED_PALM_ACTION, null),
+            defaults.handClosedPalmAction
+        )
+        val handPinchOutAction = parseSwitchAction(
+            sp.getString(KEY_HAND_PINCH_OUT_ACTION, null),
+            defaults.handPinchOutAction
+        )
+        val handPinchInAction = parseSwitchAction(
+            sp.getString(KEY_HAND_PINCH_IN_ACTION, null),
+            defaults.handPinchInAction
+        )
+
         return CheroSettings(
             monitoringEnabled = sp.getBoolean(KEY_MONITORING_ENABLED, defaults.monitoringEnabled),
+            themeMode = themeMode,
+            dynamicColorEnabled = sp.getBoolean(KEY_DYNAMIC_COLOR, defaults.dynamicColorEnabled),
             detectionMode = mode,
             autoSwipeNoCountdownAds = sp.getBoolean(KEY_AUTO_SWIPE_NO_COUNTDOWN, defaults.autoSwipeNoCountdownAds),
             tapSkipButtons = sp.getBoolean(KEY_TAP_SKIP_BUTTONS, defaults.tapSkipButtons),
@@ -678,11 +957,44 @@ object CheroRepository {
             allowAnyAppForTesting = sp.getBoolean(KEY_ALLOW_ANY_APP, defaults.allowAnyAppForTesting),
             autoPauseWhileInteracting = sp.getBoolean(KEY_AUTO_PAUSE_INTERACTING, defaults.autoPauseWhileInteracting),
             proximityWaveEnabled = sp.getBoolean(KEY_PROXIMITY_WAVE, defaults.proximityWaveEnabled),
+            waveSensorMode = waveSensorMode,
+            waveDoubleSwipeBackEnabled = sp.getBoolean(KEY_WAVE_DOUBLE_SWIPE_BACK, defaults.waveDoubleSwipeBackEnabled),
+            hardwareKeysEnabled = sp.getBoolean(KEY_HARDWARE_KEYS_ENABLED, defaults.hardwareKeysEnabled),
+            volumeKeysControlEnabled = sp.getBoolean(KEY_VOLUME_KEYS_CONTROL, defaults.volumeKeysControlEnabled),
+            volumeUpAction = volumeUpAction,
+            volumeDownAction = volumeDownAction,
+            externalSwitchesEnabled = sp.getBoolean(KEY_EXTERNAL_SWITCHES_ENABLED, defaults.externalSwitchesEnabled),
+            switchLongPressAction = switchLongPressAction,
+            switchDebounceMs = sp.getLong(KEY_SWITCH_DEBOUNCE_MS, defaults.switchDebounceMs).coerceIn(100L, 2000L),
+            switchBindings = switchBindings,
+            headMotionEnabled = sp.getBoolean(KEY_HEAD_MOTION_ENABLED, defaults.headMotionEnabled),
+            headMotionSensitivity = headMotionSensitivity,
+            headTurnRightAction = headTurnRightAction,
+            headTurnLeftAction = headTurnLeftAction,
+            headNodDownAction = headNodDownAction,
+            headTiltUpAction = headTiltUpAction,
+            handGestureEnabled = sp.getBoolean(KEY_HAND_GESTURE_ENABLED, defaults.handGestureEnabled),
+            handGestureOnDemandWake = sp.getBoolean(KEY_HAND_GESTURE_ON_DEMAND_WAKE, defaults.handGestureOnDemandWake),
+            handVolumeHoldContinuous = sp.getBoolean(KEY_HAND_VOLUME_HOLD_CONTINUOUS, defaults.handVolumeHoldContinuous),
+            handGestureSensitivity = handGestureSensitivity,
+            handPalmOpenAction = handPalmOpenAction,
+            handPeaceSignAction = handPeaceSignAction,
+            handThreeFingerAction = handThreeFingerAction,
+            handClosedPalmAction = handClosedPalmAction,
+            handPinchOutAction = handPinchOutAction,
+            handPinchInAction = handPinchInAction,
+            tremorSafeWaveEnabled = sp.getBoolean(KEY_TREMOR_SAFE_WAVE, defaults.tremorSafeWaveEnabled),
+            assistiveTouchDockEnabled = sp.getBoolean(KEY_ASSISTIVE_TOUCH_DOCK, defaults.assistiveTouchDockEnabled),
+            lockOverlayPosition = sp.getBoolean(KEY_LOCK_OVERLAY_POSITION, defaults.lockOverlayPosition),
+            tremorTouchDebounceMs = sp.getLong(KEY_TREMOR_TOUCH_DEBOUNCE_MS, defaults.tremorTouchDebounceMs).coerceIn(0L, 2000L),
+            tremorTouchHoldMs = sp.getLong(KEY_TREMOR_TOUCH_HOLD_MS, defaults.tremorTouchHoldMs).coerceIn(0L, 1000L),
             episodeSensitivity = sensitivity,
             episodeVisualBackupEnabled = sp.getBoolean(KEY_EPISODE_VISUAL_BACKUP, defaults.episodeVisualBackupEnabled),
             tapNextEpisodeButtons = sp.getBoolean(KEY_TAP_NEXT_EPISODE_BUTTONS, defaults.tapNextEpisodeButtons),
+            episodeAutoScrollWatch = sp.getBoolean(KEY_EPISODE_AUTO_SCROLL_WATCH, defaults.episodeAutoScrollWatch),
             sleepTimerLocksScreen = sp.getBoolean(KEY_SLEEP_TIMER_LOCKS_SCREEN, defaults.sleepTimerLocksScreen),
             muteVideoAds = sp.getBoolean(KEY_MUTE_VIDEO_ADS, defaults.muteVideoAds),
+            visualTargetingEnabled = sp.getBoolean(KEY_VISUAL_TARGETING, defaults.visualTargetingEnabled),
             appActionProfiles = decodeAppActionProfiles(sp.getString(KEY_APP_ACTION_PROFILES, null)),
             lastActiveTargetPackage = sp.getString(KEY_LAST_ACTIVE_TARGET_PKG, defaults.lastActiveTargetPackage).orEmpty(),
             targetPackages = packages,
@@ -699,6 +1011,8 @@ object CheroRepository {
     private fun saveSettings(sp: SharedPreferences, s: CheroSettings) {
         sp.edit()
             .putBoolean(KEY_MONITORING_ENABLED, s.monitoringEnabled)
+            .putString(KEY_THEME_MODE, s.themeMode.name)
+            .putBoolean(KEY_DYNAMIC_COLOR, s.dynamicColorEnabled)
             .putString(KEY_DETECTION_MODE, s.detectionMode.name)
             .putBoolean(KEY_AUTO_SWIPE_NO_COUNTDOWN, s.autoSwipeNoCountdownAds)
             .putBoolean(KEY_TAP_SKIP_BUTTONS, s.tapSkipButtons)
@@ -721,11 +1035,44 @@ object CheroRepository {
             .putBoolean(KEY_ALLOW_ANY_APP, s.allowAnyAppForTesting)
             .putBoolean(KEY_AUTO_PAUSE_INTERACTING, s.autoPauseWhileInteracting)
             .putBoolean(KEY_PROXIMITY_WAVE, s.proximityWaveEnabled)
+            .putString(KEY_WAVE_SENSOR_MODE, s.waveSensorMode.name)
+            .putBoolean(KEY_WAVE_DOUBLE_SWIPE_BACK, s.waveDoubleSwipeBackEnabled)
+            .putBoolean(KEY_HARDWARE_KEYS_ENABLED, s.hardwareKeysEnabled)
+            .putBoolean(KEY_VOLUME_KEYS_CONTROL, s.volumeKeysControlEnabled)
+            .putString(KEY_VOLUME_UP_ACTION, s.volumeUpAction.name)
+            .putString(KEY_VOLUME_DOWN_ACTION, s.volumeDownAction.name)
+            .putBoolean(KEY_EXTERNAL_SWITCHES_ENABLED, s.externalSwitchesEnabled)
+            .putString(KEY_SWITCH_LONG_PRESS_ACTION, s.switchLongPressAction.name)
+            .putLong(KEY_SWITCH_DEBOUNCE_MS, s.switchDebounceMs)
+            .putString(KEY_SWITCH_BINDINGS, encodeSwitchBindings(s.switchBindings))
+            .putBoolean(KEY_HEAD_MOTION_ENABLED, s.headMotionEnabled)
+            .putString(KEY_HEAD_MOTION_SENSITIVITY, s.headMotionSensitivity.name)
+            .putString(KEY_HEAD_TURN_RIGHT_ACTION, s.headTurnRightAction.name)
+            .putString(KEY_HEAD_TURN_LEFT_ACTION, s.headTurnLeftAction.name)
+            .putString(KEY_HEAD_NOD_DOWN_ACTION, s.headNodDownAction.name)
+            .putString(KEY_HEAD_TILT_UP_ACTION, s.headTiltUpAction.name)
+            .putBoolean(KEY_HAND_GESTURE_ENABLED, s.handGestureEnabled)
+            .putBoolean(KEY_HAND_GESTURE_ON_DEMAND_WAKE, s.handGestureOnDemandWake)
+            .putBoolean(KEY_HAND_VOLUME_HOLD_CONTINUOUS, s.handVolumeHoldContinuous)
+            .putString(KEY_HAND_GESTURE_SENSITIVITY, s.handGestureSensitivity.name)
+            .putString(KEY_HAND_PALM_OPEN_ACTION, s.handPalmOpenAction.name)
+            .putString(KEY_HAND_PEACE_SIGN_ACTION, s.handPeaceSignAction.name)
+            .putString(KEY_HAND_THREE_FINGER_ACTION, s.handThreeFingerAction.name)
+            .putString(KEY_HAND_CLOSED_PALM_ACTION, s.handClosedPalmAction.name)
+            .putString(KEY_HAND_PINCH_OUT_ACTION, s.handPinchOutAction.name)
+            .putString(KEY_HAND_PINCH_IN_ACTION, s.handPinchInAction.name)
+            .putBoolean(KEY_TREMOR_SAFE_WAVE, s.tremorSafeWaveEnabled)
+            .putBoolean(KEY_ASSISTIVE_TOUCH_DOCK, s.assistiveTouchDockEnabled)
+            .putBoolean(KEY_LOCK_OVERLAY_POSITION, s.lockOverlayPosition)
+            .putLong(KEY_TREMOR_TOUCH_DEBOUNCE_MS, s.tremorTouchDebounceMs)
+            .putLong(KEY_TREMOR_TOUCH_HOLD_MS, s.tremorTouchHoldMs)
             .putString(KEY_EPISODE_SENSITIVITY, s.episodeSensitivity.name)
             .putBoolean(KEY_EPISODE_VISUAL_BACKUP, s.episodeVisualBackupEnabled)
             .putBoolean(KEY_TAP_NEXT_EPISODE_BUTTONS, s.tapNextEpisodeButtons)
+            .putBoolean(KEY_EPISODE_AUTO_SCROLL_WATCH, s.episodeAutoScrollWatch)
             .putBoolean(KEY_SLEEP_TIMER_LOCKS_SCREEN, s.sleepTimerLocksScreen)
             .putBoolean(KEY_MUTE_VIDEO_ADS, s.muteVideoAds)
+            .putBoolean(KEY_VISUAL_TARGETING, s.visualTargetingEnabled)
             .putString(KEY_APP_ACTION_PROFILES, encodeAppActionProfiles(s.appActionProfiles))
             .putString(KEY_LAST_ACTIVE_TARGET_PKG, s.lastActiveTargetPackage)
             .putStringSet(KEY_TARGET_PACKAGES, s.targetPackages)
@@ -737,6 +1084,39 @@ object CheroRepository {
             .putString(KEY_NEVER_SKIP_KEYWORDS, s.neverSkipKeywords.joinToString(DELIMITER))
             .putString(KEY_APP_RULE_PROFILES, AppRuleProfiles.encode(s.appRuleProfiles))
             .apply()
+    }
+
+    private fun parseSwitchAction(raw: String?, fallback: SwitchAction): SwitchAction {
+        if (raw.isNullOrBlank()) return fallback
+        return SwitchAction.entries.firstOrNull { it.name == raw } ?: fallback
+    }
+
+    private fun encodeSwitchBindings(bindings: Map<Int, SwitchAction>): String {
+        if (bindings.isEmpty()) return ""
+        return bindings.entries
+            .filter { !HardwareKeyLabels.isReservedKey(it.key) && !HardwareKeyLabels.isVolumeKey(it.key) }
+            .joinToString("|") { "${it.key}=${it.value.name}" }
+    }
+
+    private fun decodeSwitchBindings(raw: String?): Map<Int, SwitchAction> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val out = LinkedHashMap<Int, SwitchAction>()
+        for (entry in raw.split("|")) {
+            val parts = entry.split("=")
+            if (parts.size == 2) {
+                val keyCode = parts[0].trim().toIntOrNull()
+                val action = SwitchAction.entries.firstOrNull { it.name == parts[1].trim() }
+                if (keyCode != null &&
+                    keyCode > 0 &&
+                    action != null &&
+                    !HardwareKeyLabels.isReservedKey(keyCode) &&
+                    !HardwareKeyLabels.isVolumeKey(keyCode)
+                ) {
+                    out[keyCode] = action
+                }
+            }
+        }
+        return out
     }
 
     private fun encodeAppActionProfiles(profiles: Map<String, AppActionProfile>): String {

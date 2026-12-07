@@ -197,6 +197,10 @@ class OcrFallbackScanner {
             onSkippedOrFailed()
             return
         }
+        if (!forceImmediate && !ScreenshotRateGate.tryAcquire()) {
+            onSkippedOrFailed()
+            return
+        }
         if (!inFlight.compareAndSet(false, true)) {
             onSkippedOrFailed()
             return
@@ -318,6 +322,9 @@ class OcrFallbackScanner {
                     }
 
                     override fun onFailure(errorCode: Int) {
+                        if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                            ScreenshotRateGate.onRateLimitHit()
+                        }
                         finishInFlight()
                         onSkippedOrFailed()
                     }

@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -27,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,9 +34,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,18 +54,9 @@ import com.chero.autoswipe.data.EnginePhase
 import com.chero.autoswipe.data.TargetAppCatalog
 import com.chero.autoswipe.engine.SleepTimerPolicy
 import com.chero.autoswipe.service.ProximityWaveController
-import com.chero.autoswipe.ui.theme.CheroBg
-import com.chero.autoswipe.ui.theme.CheroOutlineStrong
-import com.chero.autoswipe.ui.theme.CheroInkMuted
-import com.chero.autoswipe.ui.theme.CheroInkPrimary
-import com.chero.autoswipe.ui.theme.CheroInkSecondary
-import com.chero.autoswipe.ui.theme.CheroOutline
-import com.chero.autoswipe.ui.theme.CheroSurface
-import com.chero.autoswipe.ui.theme.StatusActive
-import com.chero.autoswipe.ui.theme.StatusCooldown
-import com.chero.autoswipe.ui.theme.StatusOff
-import com.chero.autoswipe.ui.theme.StatusTimer
 import com.chero.autoswipe.ui.theme.TabularNumberLarge
+import com.chero.autoswipe.ui.theme.cheroSemanticColors
+import kotlinx.coroutines.delay
 
 @Composable
 fun HomeScreen(
@@ -75,8 +66,14 @@ fun HomeScreen(
     listState: LazyListState = rememberLazyListState(),
     targetRegistry: OnboardingTargetRegistry? = null,
     sleepTimerEndsAtMs: Long = 0L,
-    onOpenBreakdown: () -> Unit = {}
+    sleepTimerPresetMinutes: Int? = null,
+    onOpenActivity: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {}
 ) {
+    var showModeSheet by remember { mutableStateOf(false) }
+    var showTargetAppPicker by remember { mutableStateOf(false) }
+    var showWaveSensorTest by remember { mutableStateOf(false) }
+
     // Ticking clock for the sleep timer countdown (every second in the last minute, else every 15s)
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(sleepTimerEndsAtMs) {
@@ -89,12 +86,40 @@ fun HomeScreen(
     }
     val sleepTimerActive = SleepTimerPolicy.isActive(sleepTimerEndsAtMs, nowMs)
 
+    if (showModeSheet) {
+        DetectionModeSheet(
+            settings = settings,
+            onDismiss = { showModeSheet = false },
+            onModeChanged = { mode ->
+                onShowMessage("Mode set to ${mode.label}")
+            }
+        )
+    }
+
+    if (showTargetAppPicker) {
+        TargetAppPickerSheet(
+            settings = settings,
+            onDismiss = { showTargetAppPicker = false }
+        )
+    }
+
+    if (showWaveSensorTest) {
+        WaveSensorTestSheet(
+            settings = settings,
+            onDismiss = { showWaveSensorTest = false }
+        )
+    }
+
+    val targetSummary = remember(settings.targetPackages) {
+        TargetAppCatalog.summarizeSelectedApps(context, settings)
+    }
+
     LazyColumn(
         state = listState,
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        // Open borderless white status band (Approved Comp A)
+        // 1. Glanceable live status & primary launch / pause actions
         item {
             OpenStatusBand(
                 context = context,
@@ -106,6 +131,12 @@ fun HomeScreen(
                 } else {
                     null
                 },
+                onLaunchFailed = {
+                    onShowMessage("No selected target app installed on this phone")
+                },
+                onOpenAccessibilityFailed = {
+                    onShowMessage("Could not open Accessibility Settings")
+                },
                 modifier = Modifier.onboardingTarget(OnboardingTarget.HOME_STATUS, targetRegistry)
             )
         }
@@ -114,45 +145,94 @@ fun HomeScreen(
         if (!runtime.serviceConnected) {
             item {
                 Spacer(modifier = Modifier.height(16.dp))
-                AccessibilitySetupSection(context = context)
+                AccessibilitySetupSection(
+                    context = context,
+                    onOpenAppInfoFailed = { onShowMessage("Could not open App Info") }
+                )
             }
         }
 
-        // Borderless inline 3-column telemetry strip directly on white (tap to open 7-day breakdown)
+        // 2. Quick Setup Strip: Target Apps & Detection Mode (no cramped abbreviations)
         item {
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(18.dp))
+            CheroTonalGroup(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp)) {
+                CheroCategoryRow(
+                    iconRes = R.drawable.ic_lucide_smartphone,
+                    title = "Target apps",
+                    subtitle = targetSummary,
+                    onClick = { showTargetAppPicker = true }
+                )
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant
+                )
+                CheroCategoryRow(
+                    iconRes = R.drawable.ic_lucide_clock,
+                    title = settings.detectionMode.label,
+                    subtitle = detectionModeShortSummary(settings),
+                    onClick = { showModeSheet = true }
+                )
+            }
+        }
+
+        // 3. Borderless inline 3-column telemetry strip (tap opens Activity tab)
+        item {
+            Spacer(modifier = Modifier.height(22.dp))
             InlineTelemetryStrip(
                 runtime = runtime,
-                onClick = onOpenBreakdown
+                onClick = onOpenActivity
             )
         }
 
-        // Hands-free toggles inside one flat tonal container (zero row dividers)
+        // 4. Focused Everyday Quick Toggles (4 controls only, zero duplication in Settings)
         item {
             CheroSectionHeader(
-                title = "Hands-free options",
-                topSpacing = 28.dp,
-                bottomSpacing = 12.dp
+                title = "Quick controls",
+                topSpacing = 24.dp,
+                bottomSpacing = 10.dp
             )
-            ChoresTogglesGroup(
+            QuickControlsGroup(
                 context = context,
                 settings = settings,
+                onTestWaveSensor = { showWaveSensorTest = true },
                 modifier = Modifier.onboardingTarget(OnboardingTarget.HOME_OPTIONS, targetRegistry)
             )
         }
 
-        // Kept after the options item so the onboarding tour's scroll indexes stay the same
+        // 5. Compact Sleep Timer with highlighted active preset
         item {
             CheroSectionHeader(
                 title = "Sleep timer",
-                topSpacing = 28.dp,
-                bottomSpacing = 12.dp
+                topSpacing = 24.dp,
+                bottomSpacing = 10.dp,
+                trailing = if (sleepTimerActive) {
+                    {
+                        Text(
+                            text = SleepTimerPolicy.formatRemaining(
+                                SleepTimerPolicy.remainingMs(sleepTimerEndsAtMs, nowMs)
+                            ),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else {
+                    null
+                }
             )
             SleepTimerGroup(
                 context = context,
                 settings = settings,
                 sleepTimerEndsAtMs = sleepTimerEndsAtMs,
-                nowMs = nowMs
+                activePresetMinutes = sleepTimerPresetMinutes,
+                nowMs = nowMs,
+                onPresetSelected = { minutes ->
+                    CheroRepository.startSleepTimer(minutes)
+                    onShowMessage("Chero will pause in ${SleepTimerPolicy.presetLabel(minutes)}")
+                },
+                onCancelled = {
+                    CheroRepository.cancelSleepTimer()
+                    onShowMessage("Sleep timer turned off")
+                }
             )
         }
     }
@@ -163,8 +243,12 @@ private fun SleepTimerGroup(
     context: Context,
     settings: CheroSettings,
     sleepTimerEndsAtMs: Long,
-    nowMs: Long
+    activePresetMinutes: Int?,
+    nowMs: Long,
+    onPresetSelected: (Int) -> Unit,
+    onCancelled: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val active = SleepTimerPolicy.isActive(sleepTimerEndsAtMs, nowMs)
     val lockSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
 
@@ -173,21 +257,20 @@ private fun SleepTimerGroup(
             text = if (active) {
                 "Pauses at ${formatClockTime(context, sleepTimerEndsAtMs)}"
             } else {
-                "Off"
+                "Pause automatically after a set time"
             },
             style = MaterialTheme.typography.titleSmall,
-            color = CheroInkPrimary
+            color = scheme.onSurface
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = if (active) {
-                SleepTimerPolicy.formatRemaining(SleepTimerPolicy.remainingMs(sleepTimerEndsAtMs, nowMs)) +
-                    ". Tap a time to restart it."
+                "Tap any time to restart the timer, or Off to cancel."
             } else {
-                "Pick a time and Chero pauses itself, so it stops skipping once you fall asleep."
+                "Great for watching in bed so Chero stops skipping once you fall asleep."
             },
             style = MaterialTheme.typography.bodySmall,
-            color = CheroInkSecondary
+            color = scheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(12.dp))
         Row(
@@ -197,21 +280,14 @@ private fun SleepTimerGroup(
             SleepTimerPresetChip(
                 label = "Off",
                 selected = !active,
-                onClick = { CheroRepository.cancelSleepTimer() },
+                onClick = { if (active) onCancelled() },
                 modifier = Modifier.weight(1f)
             )
             for (minutes in SleepTimerPolicy.PRESET_MINUTES) {
                 SleepTimerPresetChip(
                     label = SleepTimerPolicy.presetLabel(minutes),
-                    selected = false,
-                    onClick = {
-                        CheroRepository.startSleepTimer(minutes)
-                        Toast.makeText(
-                            context,
-                            "Chero pauses in ${SleepTimerPolicy.presetLabel(minutes)}",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    },
+                    selected = active && activePresetMinutes == minutes,
+                    onClick = { onPresetSelected(minutes) },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -220,7 +296,7 @@ private fun SleepTimerGroup(
         CheroSwitchRow(
             title = "Lock screen when it ends",
             subtitle = if (lockSupported) {
-                "Video apps keep the screen on while playing. This lets your phone sleep."
+                "Lets your phone sleep instead of staying awake on video apps"
             } else {
                 "Needs Android 9 or newer. Chero will still pause."
             },
@@ -240,11 +316,12 @@ private fun SleepTimerPresetChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(8.dp),
-        color = if (selected) CheroInkPrimary else CheroBg,
-        border = if (selected) null else BorderStroke(1.dp, CheroOutlineStrong),
+        color = if (selected) scheme.primary else scheme.surface,
+        border = if (selected) null else BorderStroke(1.dp, scheme.outline),
         modifier = modifier.heightIn(min = 48.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
@@ -252,7 +329,7 @@ private fun SleepTimerPresetChip(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) CheroBg else CheroInkPrimary,
+                color = if (selected) scheme.onPrimary else scheme.onSurface,
                 maxLines = 1,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 2.dp, vertical = 12.dp)
@@ -271,21 +348,26 @@ private fun OpenStatusBand(
     settings: CheroSettings,
     runtime: CheroRuntimeState,
     sleepTimerLine: String? = null,
+    onLaunchFailed: () -> Unit = {},
+    onOpenAccessibilityFailed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = MaterialTheme.cheroSemanticColors
+
     val dotColor = when {
-        !runtime.serviceConnected -> StatusOff
-        !settings.monitoringEnabled || runtime.phase == EnginePhase.PAUSED -> CheroInkMuted
-        runtime.phase == EnginePhase.USER_INTERACTING -> CheroInkMuted
-        runtime.phase == EnginePhase.COUNTDOWN_ACTIVE -> StatusTimer
-        runtime.phase == EnginePhase.SETTLING -> StatusTimer
-        runtime.phase == EnginePhase.COOLDOWN -> StatusCooldown
-        else -> StatusActive
+        !runtime.serviceConnected -> semantic.off
+        !settings.monitoringEnabled || runtime.phase == EnginePhase.PAUSED -> scheme.onSurfaceVariant
+        runtime.phase == EnginePhase.USER_INTERACTING -> scheme.onSurfaceVariant
+        runtime.phase == EnginePhase.COUNTDOWN_ACTIVE -> semantic.timer
+        runtime.phase == EnginePhase.SETTLING -> semantic.timer
+        runtime.phase == EnginePhase.COOLDOWN -> semantic.cooldown
+        else -> semantic.active
     }
 
     val isTimedSwipeMode = settings.detectionMode == DetectionMode.FIXED_TIMER
-    val isEpisodeMode = settings.detectionMode == DetectionMode.ADS_AND_EPISODES
-
+    val isEpisodeMode = settings.detectionMode.isAutoNext
+    val isShortsMode = settings.detectionMode == DetectionMode.ADS_EPISODES_SHORTS
     val isTapOnlyActive = runtime.activeAppProfile == AppActionProfile.TAP_ONLY
 
     val capsuleLabel = when {
@@ -294,7 +376,11 @@ private fun OpenStatusBand(
         runtime.phase == EnginePhase.USER_INTERACTING -> "HOLDING"
         runtime.phase == EnginePhase.WATCHING && runtime.isAdMuted -> "AD MUTED"
         runtime.phase == EnginePhase.WATCHING && isTapOnlyActive -> "TAP SKIP ONLY"
-        runtime.phase == EnginePhase.WATCHING -> if (isEpisodeMode) "ADS + EPISODES" else "WATCHING"
+        runtime.phase == EnginePhase.WATCHING -> when {
+            isShortsMode -> "ADS + EP + SHORTS"
+            isEpisodeMode -> "ADS + EPISODES"
+            else -> "WATCHING"
+        }
         runtime.phase == EnginePhase.COUNTDOWN_ACTIVE -> if (isTimedSwipeMode) {
             "SWIPE · ${runtime.remainingSeconds ?: 0}s"
         } else {
@@ -310,10 +396,10 @@ private fun OpenStatusBand(
         !settings.monitoringEnabled -> "Auto-Swipe is paused"
         runtime.phase == EnginePhase.USER_INTERACTING -> "Holding swipes"
         runtime.phase == EnginePhase.WATCHING && isTapOnlyActive -> "Tap-skip active"
-        runtime.phase == EnginePhase.WATCHING -> if (isEpisodeMode) {
-            "Watching ads & episodes"
-        } else {
-            "Watching for ads"
+        runtime.phase == EnginePhase.WATCHING -> when {
+            isShortsMode -> "Watching ads, episodes & Shorts"
+            isEpisodeMode -> "Watching ads & episodes"
+            else -> "Watching for ads"
         }
         runtime.phase == EnginePhase.COUNTDOWN_ACTIVE -> if (isTimedSwipeMode) {
             "Timed swipe active"
@@ -333,10 +419,10 @@ private fun OpenStatusBand(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        // Compact semantic live status capsule (only color on the screen)
+        // Compact live status capsule (CircleShape reserved for live status indicator)
         Surface(
             shape = CircleShape,
-            color = CheroSurface
+            color = scheme.surfaceContainerLow
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -353,7 +439,7 @@ private fun OpenStatusBand(
                     text = capsuleLabel,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
-                    color = CheroInkPrimary
+                    color = scheme.onSurface
                 )
             }
         }
@@ -363,7 +449,7 @@ private fun OpenStatusBand(
         Text(
             text = headline,
             style = MaterialTheme.typography.headlineLarge,
-            color = CheroInkPrimary
+            color = scheme.onSurface
         )
 
         Spacer(modifier = Modifier.height(4.dp))
@@ -371,7 +457,7 @@ private fun OpenStatusBand(
         Text(
             text = runtime.statusDetail,
             style = MaterialTheme.typography.bodyMedium,
-            color = CheroInkSecondary
+            color = scheme.onSurfaceVariant
         )
 
         if (sleepTimerLine != null) {
@@ -379,14 +465,13 @@ private fun OpenStatusBand(
             Text(
                 text = sleepTimerLine,
                 style = MaterialTheme.typography.bodySmall,
-                color = CheroInkSecondary
+                color = scheme.primary
             )
         }
 
         Spacer(modifier = Modifier.height(18.dp))
 
         if (runtime.serviceConnected) {
-            // Asymmetric 2-tier action hierarchy: 1 solid primary CTA + 1 quiet outlined secondary CTA
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -394,7 +479,10 @@ private fun OpenStatusBand(
                 CheroPrimaryButton(
                     text = openButtonLabel,
                     trailingIconRes = R.drawable.ic_lucide_arrow_up_right,
-                    onClick = { launchPreferredTarget(context, settings) },
+                    onClick = {
+                        val launched = TargetAppCatalog.launchTargetApp(context, settings)
+                        if (launched == null) onLaunchFailed()
+                    },
                     modifier = Modifier.weight(1.35f)
                 )
                 CheroSecondaryButton(
@@ -412,57 +500,42 @@ private fun OpenStatusBand(
             CheroPrimaryButton(
                 text = "Turn On Auto-Swipe",
                 leadingIconRes = R.drawable.ic_lucide_accessibility,
-                onClick = { openAccessibilitySettings(context) },
+                onClick = {
+                    if (!openAccessibilitySettings(context)) onOpenAccessibilityFailed()
+                },
                 modifier = Modifier.fillMaxWidth()
             )
         }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // Quick 1-tap mode switch for chores (Ads only vs Ads + Auto-Next Episode vs Timed)
-        val modeIndex = when (settings.detectionMode) {
-            DetectionMode.SMART_AD_COUNTDOWN -> 0
-            DetectionMode.ADS_AND_EPISODES -> 1
-            DetectionMode.FIXED_TIMER -> 2
-        }
-        CheroSegmentedControl(
-            options = listOf("Ads only", "Ads + Ep", "Timed"),
-            selectedIndex = modeIndex,
-            onSelect = { idx ->
-                val chosen = when (idx) {
-                    1 -> DetectionMode.ADS_AND_EPISODES
-                    2 -> DetectionMode.FIXED_TIMER
-                    else -> DetectionMode.SMART_AD_COUNTDOWN
-                }
-                if (chosen != settings.detectionMode) {
-                    CheroRepository.updateSettings { it.copy(detectionMode = chosen) }
-                }
-            }
-        )
     }
 }
 
 @Composable
-private fun AccessibilitySetupSection(context: Context) {
+private fun AccessibilitySetupSection(
+    context: Context,
+    onOpenAppInfoFailed: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
     CheroTonalGroup(contentPadding = PaddingValues(16.dp)) {
         Text(
             text = "First-time setup help",
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.SemiBold,
-            color = CheroInkPrimary
+            color = scheme.onSurface
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = "1. Tap Turn On Auto-Swipe above, open Installed apps, tap Chero Auto-Swipe, and switch it on.\n" +
                 "2. If your phone blocks the switch as restricted, tap Open App Permissions below, open the top-right menu, pick Allow restricted settings, then go back and switch it on.",
             style = MaterialTheme.typography.bodySmall,
-            color = CheroInkSecondary
+            color = scheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(12.dp))
         CheroSecondaryButton(
             text = "Open App Permissions",
             leadingIconRes = R.drawable.ic_lucide_external_link,
-            onClick = { openAppInfoSettings(context) },
+            onClick = {
+                if (!openAppInfoSettings(context)) onOpenAppInfoFailed()
+            },
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -473,6 +546,7 @@ private fun InlineTelemetryStrip(
     runtime: CheroRuntimeState,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val detectionLabel = when (runtime.lastScanSource) {
         "Accessibility" -> "Standard"
         "OCR" -> "Visual"
@@ -485,7 +559,7 @@ private fun InlineTelemetryStrip(
             .fillMaxWidth()
             .clip(ControlCornerShape)
             .clickable(onClick = onClick)
-            .padding(vertical = 6.dp)
+            .padding(vertical = 8.dp)
     ) {
         TelemetryColumn(
             value = runtime.swipesToday.toString(),
@@ -496,7 +570,7 @@ private fun InlineTelemetryStrip(
             modifier = Modifier
                 .width(1.dp)
                 .height(34.dp)
-                .background(CheroOutline)
+                .background(scheme.outlineVariant)
         )
         TelemetryColumn(
             value = runtime.totalSwipes.toString(),
@@ -507,7 +581,7 @@ private fun InlineTelemetryStrip(
             modifier = Modifier
                 .width(1.dp)
                 .height(34.dp)
-                .background(CheroOutline)
+                .background(scheme.outlineVariant)
         )
         TelemetryColumn(
             value = detectionLabel,
@@ -523,6 +597,7 @@ private fun TelemetryColumn(
     label: String,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier.padding(horizontal = 6.dp)
@@ -530,7 +605,7 @@ private fun TelemetryColumn(
         Text(
             text = value,
             style = TabularNumberLarge,
-            color = CheroInkPrimary,
+            color = scheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
@@ -539,7 +614,7 @@ private fun TelemetryColumn(
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = CheroInkSecondary,
+            color = scheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center
@@ -548,22 +623,14 @@ private fun TelemetryColumn(
 }
 
 @Composable
-private fun ChoresTogglesGroup(
+private fun QuickControlsGroup(
     context: Context,
     settings: CheroSettings,
+    onTestWaveSensor: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val ocrSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
     val hasProximitySensor = remember { ProximityWaveController.isSensorAvailable(context) }
     CheroTonalGroup(modifier = modifier) {
-        CheroSwitchRow(
-            title = "Skip regular ads right away",
-            subtitle = "Swipes past normal Sponsored ads that have no timer",
-            checked = settings.autoSwipeNoCountdownAds,
-            onCheckedChange = { v ->
-                CheroRepository.updateSettings { it.copy(autoSwipeNoCountdownAds = v) }
-            }
-        )
         CheroSwitchRow(
             title = "Keep screen on",
             subtitle = "Stops your phone screen from turning off while watching",
@@ -574,49 +641,34 @@ private fun ChoresTogglesGroup(
         )
         CheroSwitchRow(
             title = "Wave hand to swipe",
-            subtitle = if (hasProximitySensor) {
-                "Single wave over top sensor swipes up; double wave pauses"
-            } else {
-                "Proximity sensor is not available on this phone"
+            subtitle = when {
+                !hasProximitySensor -> "Proximity, light, and front camera sensors are not available on this phone"
+                settings.waveSensorMode == com.chero.autoswipe.data.WaveSensorMode.CAMERA_DIRECTIONAL ->
+                    "Wave up for next, wave down for previous (front camera)"
+                settings.waveDoubleSwipeBackEnabled ->
+                    "1 wave = next · 2 waves = previous · hold 1.2s = pause"
+                else ->
+                    "Wave over top sensor for next; hold 1.2s to pause"
             },
             checked = settings.proximityWaveEnabled && hasProximitySensor,
             enabled = hasProximitySensor,
+            inlineActionLabel = if (hasProximitySensor && settings.proximityWaveEnabled) "Test" else null,
+            onInlineAction = if (hasProximitySensor && settings.proximityWaveEnabled) onTestWaveSensor else null,
             onCheckedChange = { v ->
                 CheroRepository.updateSettings { it.copy(proximityWaveEnabled = v) }
             }
         )
         CheroSwitchRow(
-            title = "Read timer on video",
-            subtitle = if (ocrSupported) {
-                "Extra backup that reads ad timers directly from the screen"
-            } else {
-                "Needs Android 11 or newer. Standard ad detection still works."
-            },
-            checked = settings.ocrFallbackEnabled && ocrSupported,
-            enabled = ocrSupported,
-            onCheckedChange = { v ->
-                CheroRepository.updateSettings { it.copy(ocrFallbackEnabled = v) }
-            }
-        )
-        CheroSwitchRow(
             title = "Mute video ads",
-            subtitle = "Temporarily mutes media audio while waiting for Skip on YouTube and streaming apps",
+            subtitle = "Temporarily mutes audio while waiting for Skip on streaming apps",
             checked = settings.muteVideoAds,
             onCheckedChange = { v ->
                 CheroRepository.updateSettings { it.copy(muteVideoAds = v) }
             }
         )
         CheroSwitchRow(
-            title = "Play sound when skipping",
-            subtitle = "Plays a soft beep each time Chero skips an ad for you",
-            checked = settings.soundOnSwipe,
-            onCheckedChange = { v ->
-                CheroRepository.updateSettings { it.copy(soundOnSwipe = v) }
-            }
-        )
-        CheroSwitchRow(
             title = "Show floating button",
-            subtitle = "Small movable button over video apps to pause or skip anytime",
+            subtitle = "Small movable pill over video apps to pause, skip, or teach",
             checked = settings.showFloatingPill,
             onCheckedChange = { v ->
                 CheroRepository.updateSettings { it.copy(showFloatingPill = v) }
@@ -625,32 +677,27 @@ private fun ChoresTogglesGroup(
     }
 }
 
-private fun openAccessibilitySettings(context: Context) {
-    try {
+private fun openAccessibilitySettings(context: Context): Boolean {
+    return try {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+        true
     } catch (_: Throwable) {
-        Toast.makeText(context, "Could not open Accessibility Settings", Toast.LENGTH_SHORT).show()
+        false
     }
 }
 
-private fun openAppInfoSettings(context: Context) {
-    try {
+private fun openAppInfoSettings(context: Context): Boolean {
+    return try {
         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+        true
     } catch (_: Throwable) {
-        Toast.makeText(context, "Could not open App Info", Toast.LENGTH_SHORT).show()
-    }
-}
-
-private fun launchPreferredTarget(context: Context, settings: CheroSettings) {
-    val launched = TargetAppCatalog.launchTargetApp(context, settings)
-    if (launched == null) {
-        Toast.makeText(context, "No selected target app installed on this device", Toast.LENGTH_SHORT).show()
+        false
     }
 }

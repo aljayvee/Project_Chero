@@ -157,6 +157,33 @@ object TargetAppCatalog {
         return defaultProfileByPackage[packageName] ?: AppActionProfile.TAP_ONLY
     }
 
+    private val socialShortsPackages: Set<String> = setOf(
+        "com.google.android.youtube",
+        "com.facebook.katana",
+        "com.facebook.lite",
+        "com.instagram.android"
+    )
+
+    private val longFormPackages: Set<String> = setOf(
+        "com.bstar.intl", "tv.danmaku.bili", "com.bilibili.app.in",
+        "com.iqiyi.i18n", "com.qiyi.video",
+        "com.tencent.qqlivei18n",
+        "com.vuclip.viu",
+        "com.loklok.video", "com.artem.scotepio", "com.darmiu.folasia"
+    )
+
+    /**
+     * Which auto-next features apply in [packageName]:
+     * - YouTube / Facebook / Instagram -> SOCIAL_SHORTS (Shorts auto-swipe, only in Ads + Ep + Shorts)
+     * - Long-form streaming apps -> LONG_FORM
+     * - TikTok, short-drama apps and apps the user added themselves -> SHORT_DRAMA (episode auto-next)
+     */
+    fun contentCategory(packageName: String): AppContentCategory = when (packageName) {
+        in socialShortsPackages -> AppContentCategory.SOCIAL_SHORTS
+        in longFormPackages -> AppContentCategory.LONG_FORM
+        else -> AppContentCategory.SHORT_DRAMA
+    }
+
     fun resolveConfiguredProfile(packageName: String, settings: CheroSettings): AppActionProfile {
         if (packageName.isBlank()) return AppActionProfile.SWIPE_AND_TAP
         return settings.appActionProfiles[packageName] ?: defaultActionProfile(packageName)

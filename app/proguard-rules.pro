@@ -16,3 +16,12 @@
 # Keep Parcelize / Compose state restoration compatibility if needed
 -dontwarn com.google.errorprone.annotations.**
 -dontwarn javax.annotation.**
+
+# Preserve Google AI Edge MediaPipe Tasks Vision JNI, Flogger & Protobuf classes under R8
+# (Flogger's FluentLogger.forEnclosingClass() inspects its own class name on the stack)
+-keep class com.google.mediapipe.** { *; }
+-keep class com.google.common.flogger.** { *; }
+-keep class com.google.protobuf.** { *; }
+-dontwarn com.google.mediapipe.**
+-dontwarn com.google.common.flogger.**
+-dontwarn javax.lang.model.**

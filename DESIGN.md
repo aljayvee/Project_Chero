@@ -4,69 +4,77 @@
 
 ## Visual Direction
 
-**Pure Monochrome on White** (Android Material Design 3, Operate Mode, seed key `2e0fbf1e`, approved reference `.impeccable/mocks/comp-a.jpg`).
+**Material You Dynamic Color + Monochrome Fallback (Light & Dark)** (Android Material Design 3, Operate Mode).
 
-Project Chero is designed as a calm, arm's-length utility instrument rather than a decorative dark-neon dashboard. Hierarchy comes from native Android Roboto scale, whitespace rhythm, and a single tinted neutral tonal layer. Decorative color is completely absent; semantic color is reserved exclusively for the live Accessibility service status dot.
+Project Chero is designed as a calm, arm's-length hands-free utility instrument for short-video and mini-drama viewing in both daylight and evening home lighting. On Android 12+, Chero derives its color scheme dynamically from the user's wallpaper (`dynamicLightColorScheme` / `dynamicDarkColorScheme`) with an optional monochrome toggle; on Android 8-11 (or when dynamic color is turned off), it uses refined Light (`#FFFFFF` / `#F4F5F7` / `#14161A`) and Dark (`#111318` / `#191C22` / `#F2F4F7`) monochrome schemes. Semantic color is reserved exclusively for live Accessibility service status dots and destructive confirmations.
 
 ---
 
-## Color Tokens
+## Color Roles & Semantic Tokens
 
-Source of truth: [CheroTheme.kt](file:///C:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/theme/CheroTheme.kt)
+Source of truth: [CheroTheme.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/theme/CheroTheme.kt)
 
-| Role | Token | Hex | Contrast / Usage |
-|---|---|---|---|
-| Canvas | `CheroBg` | `#FFFFFF` | Primary app background, `TopAppBar`, `NavigationBar`, `windowBackground` |
-| Tonal Layer | `CheroSurface` | `#F4F5F7` | Grouped toggle containers, segmented track, live status capsule, collapsible rule groups |
-| Elevated Tonal | `CheroSurfaceHigh` | `#EBEEF2` | Active bottom-nav pill indicator, rule count badge |
-| Subtle Hairline | `CheroOutline` | `#E4E7EC` | Navigation top divider, vertical telemetry hairlines, chip borders |
-| Control Border | `CheroOutlineStrong` | `#D0D5DD` | Outlined secondary buttons, text field borders, inspector action tags |
-| Primary Ink & CTA | `CheroInkPrimary` | `#14161A` | Headings, primary copy, solid primary button fill (`onPrimary = #FFFFFF`), active switches/sliders |
-| Secondary Ink | `CheroInkSecondary` | `#555B66` | Descriptions, metadata, inactive nav items (6.8:1 contrast on `#FFFFFF`) |
-| Muted Ink | `CheroInkMuted` | `#6B7280` | Placeholders, disabled labels, routine log timestamps (4.8:1 contrast on `#FFFFFF`) |
-| Semantic: Active | `StatusActive` | `#15803D` | Live dot when `WATCHING` or `READY` |
-| Semantic: Ad Timer | `StatusTimer` | `#B45309` | Live dot when `COUNTDOWN_ACTIVE` or `SETTLING` |
-| Semantic: Cooldown | `StatusCooldown` | `#0369A1` | Live dot when `COOLDOWN` |
-| Semantic: Off / Destructive | `StatusOff` | `#B91C1C` | Live dot when `SERVICE_OFF` and destructive reset confirmation text |
+- **Material 3 Color Roles**: All UI surfaces, text, controls, sheets, and dialogs bind to `MaterialTheme.colorScheme` (`background`, `surface`, `surfaceContainerLow`, `surfaceContainerHigh`, `primary`, `onPrimary`, `secondaryContainer`, `onSecondaryContainer`, `onSurface`, `onSurfaceVariant`, `outline`, `outlineVariant`, `inverseSurface`, `inverseOnSurface`).
+- **Live Status Semantic Tokens (`LocalCheroSemanticColors`)**:
+  - Light: Active `#15803D`, Ad Timer `#B45309`, Cooldown `#0369A1`, Off / Destructive `#B91C1C`
+  - Dark: Active `#4ADE80`, Ad Timer `#FBBF24`, Cooldown `#38BDF8`, Off / Destructive `#F87171`
+- **Dynamic Edge-to-Edge Bars**: [MainActivity.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/MainActivity.kt) switches `SystemBarStyle.light` / `SystemBarStyle.dark` live with the resolved theme, paired with `res/values-night/themes.xml` (`#111318` launch background) to prevent white flashes in Dark mode.
 
-### Floating Overlay Pill Exception (TikTok Full-Bleed Video Context)
-Source of truth: [FloatingOverlayManager.kt](file:///C:/Project_Chero/app/src/main/java/com/chero/autoswipe/service/FloatingOverlayManager.kt)
-- Matte dark charcoal (`#EB14161A` pill, `#F214161A` action drawer, `1dp` `#2EFFFFFF` border) so it never glares during dark or night CDrama viewing on TikTok.
-- Drawer actions use crisp monochrome `#F8FAFC` / `#CBD5E1` ink with Lucide vector icons; semantic color stays restricted to the live status dot (`#22C55E`, `#F59E0B`, `#38BDF8`, `#94A3B8`).
+### Floating Overlay Pill Exception (Full-Bleed Video Context)
+Source of truth: [FloatingOverlayManager.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/service/FloatingOverlayManager.kt)
+- Always stays **matte dark** over full-screen video so it never glares during night viewing.
+- On Android 12+ with Material You enabled, derives matte dark neutral surfaces (`system_neutral1_900` / `system_neutral2_800`) and dynamic accent primary CTA (`system_accent1_200` fill / `system_accent1_900` ink); falls back to matte charcoal (`#EB14161A` / `#F514161A`) on Android 8-11 or monochrome mode.
+- Quick-menu actions and expanded drawer chips enforce `48dp` minimum touch height.
 
 ---
 
 ## Typography
 
-Source of truth: [CheroTypography.kt](file:///C:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/theme/CheroTypography.kt)
+Source of truth: [CheroTypography.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/theme/CheroTypography.kt)
 
-- **Typeface**: Native Android **Roboto** (`FontFamily.Default`).
-- **Tabular Numerals**: `fontFeatureSettings = "tnum"` (`TabularNumberLarge`, `TabularNumberMedium`, `TabularTimestampStyle`) enforced on swipe counters, rule count badges, slider value readouts, and `HH:mm:ss` activity log timestamps.
-- **Asymmetric Section Rhythm**: Section headers carry `24dp`-`28dp` top whitespace and `10dp`-`12dp` bottom whitespace to bind each heading cleanly to its content without divider clutter.
+- **Typeface**: Native Android **Roboto** (`FontFamily.Default`) mapped strictly to Material 3 type roles with `sp` units.
+- **Tabular Numerals**: `fontFeatureSettings = "tnum"` (`TabularNumberLarge`, `TabularNumberMedium`, `TabularTimestampStyle`) enforced on swipe counters, rule count badges, slider/stepper readouts, and activity log timestamps.
+- **Asymmetric Section Rhythm**: Section headers carry `24dp` top whitespace and `10dp` bottom whitespace to bind headings cleanly to their tonal containers.
 
 ---
 
-## Geometry & Surface Rules
+## Geometry, Motion & Feedback Rules
 
 - **Standard Buttons & Inputs (`ControlCornerShape`)**: `RoundedCornerShape(10.dp)`, `heightIn(min = 48.dp)`, zero drop shadow.
-- **Tonal Containers (`ContainerCornerShape`)**: `RoundedCornerShape(12.dp)`, solid `#F4F5F7` fill, zero border, zero drop shadow, zero nested cards.
-- **Chips & Rule Tags (`ChipCornerShape`)**: `RoundedCornerShape(6.dp)`, `#FFFFFF` fill with `1dp` border.
-- **Dialogs**: `RoundedCornerShape(16.dp)`, solid `#FFFFFF` container.
-- **Full Pills (`CircleShape`)**: Restricted solely to the compact live status capsule on Home and the draggable floating control pill over TikTok.
+- **Tonal Containers (`ContainerCornerShape`)**: `RoundedCornerShape(12.dp)`, solid `surfaceContainerLow` fill, zero drop shadow, zero nested cards.
+- **Chips & Rule Tags (`ChipCornerShape`)**: `RoundedCornerShape(6.dp)`.
+- **Bottom Sheets (`SheetCornerShape`)**: `RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)`, solid `surface` fill.
+- **Dialogs**: `RoundedCornerShape(16.dp)`, `surfaceContainerHigh` fill.
+- **Full Pills (`CircleShape`)**: Restricted strictly to the live status capsule on Home and the draggable floating control pill over video apps.
+- **Motion**: Subtle fade-through (`180ms`) between tabs, between a tab and a settings sub-screen, and between settings pages; the Material 3 drawer slide for the settings menu; an animated scroll when jumping to a settings section; and animated expand/collapse on collapsible groups. Fades and the section scroll collapse to `0ms` / an instant jump when Android's `Remove animations` is enabled (`rememberReducedMotionEnabled()`).
+- **Undoable Snackbars**: Destructive actions (removing a keyword, deleting a visual target, clearing logs, clearing tap heatmap) surface a Material 3 `Snackbar` with a working one-tap `Undo` action.
 
 ---
 
 ## Iconography & Asset Provenance
 
-- **UI Icon System**: 16 authentic single-stroke icons fetched online from **Lucide Icons** (MIT License, `https://lucide.dev`) and converted to native Android Vector Drawables (`app/src/main/res/drawable/ic_lucide_*.xml`, `24dp` viewport, uniform `1.75dp` stroke weight, rounded caps/joins).
-- **Adaptive Launcher Icon**: Monochrome `#FAFAFB` background ([ic_launcher_background.xml](file:///C:/Project_Chero/app/src/main/res/drawable/ic_launcher_background.xml)) paired with an architectural `#14161A` / `#555B66` double-upward swipe glyph ([ic_launcher_foreground.xml](file:///C:/Project_Chero/app/src/main/res/drawable/ic_launcher_foreground.xml)).
-- **Unused Bloat Removed**: `material-icons-extended` removed from `app/build.gradle.kts`.
-- **Zero Shipping AI Imagery**: Reference comps in `.impeccable/mocks/` are design-only workspace artifacts and are never bundled into the APK.
+- **UI Icon System**: Curated single-stroke icons from **Lucide Icons** (MIT License, `https://lucide.dev`) converted to native Android Vector Drawables (`app/src/main/res/drawable/ic_lucide_*.xml`, `24dp` viewport, uniform `1.75dp` stroke weight, rounded caps/joins).
+- **Adaptive Launcher Icon**: Monochrome geometric double-upward swipe glyph ([ic_launcher_foreground.xml](file:///c:/Project_Chero/app/src/main/res/drawable/ic_launcher_foreground.xml)).
+- **Zero Shipping AI Imagery**: Zero AI-generated illustrations or stock assets ship inside the APK.
 
 ---
 
-## Screen Topology
+## Screen Topology (Bottom Navigation + Settings Drawer)
 
-1. **Home ([HomeScreen.kt](file:///C:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/HomeScreen.kt))**: Typography-first `"Chero"` header -> borderless white live status band with asymmetric CTA row (`Open TikTok` primary + `Pause`/`Resume` secondary, or `Open Accessibility Settings` when off) -> conditional Android 13+ sideload setup helper -> borderless 3-column inline telemetry strip -> single flat `#F4F5F7` `"Chores Mode"` toggle container with zero per-row dividers.
-2. **Rules & Log ([RulesAndLogScreen.kt](file:///C:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/RulesAndLogScreen.kt))**: Pinned 2-segment switcher (`Live Log & Inspector` | `Keyword Rules`). Segment 1 surfaces captured TikTok nodes with monochrome one-tap rule tags and the dense live `Detection Activity Log`; Segment 2 houses the 4 collapsible rule groups (`Clickable Skip / Close Buttons`, `Instant-Skip Ad Badges`, `Ready-to-Swipe Cues`, `Ad Indicator Keywords`).
-3. **Settings ([SettingsScreen.kt](file:///C:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/SettingsScreen.kt))**: Clean 2-segment `Detection Mode` switcher -> flat `Swipe Timing & Feel` slider group + `Test Swipe Gesture Now` -> flat `Behavior & Safety` toggle group -> isolated `Reset All Settings & Keywords` action protected by an `AlertDialog` confirmation.
+Source of truth: [CheroApp.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/CheroApp.kt) and [SettingsSidebar.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/SettingsSidebar.kt)
+
+- **Header**: settings gear (`ic_lucide_settings`, content description `Settings`) + `"Chero"` wordmark at the top left; a labeled `App tour` text button at the top right (a `?` icon was dropped because it read as "help").
+- **Bottom navigation (phones, `< 600dp`)**: Material 3 `NavigationBar` with icon + label for **Home**, **Rules** and **Activity**, kept within thumb reach for one-handed use and for users with hand tremors. Selected item uses a `secondaryContainer` indicator; a `1dp` `outlineVariant` divider sits above the bar.
+- **Wide / landscape (`>= 600dp`)**: no bottom bar; the gear + wordmark, the three destinations as text buttons, and `App tour` share one top bar.
+- **Settings menu (drawer)**: `ModalNavigationDrawer` wrapping the whole `Scaffold`, so it slides in from the left **over the header and status bar**. Opened only by the gear (and the sub-screen title), never by edge swipe, so horizontal sliders and Android's back gesture can't trigger it. Sheet width is `min(304dp, 85%)` with `20dp` end corners. Back closes it first.
+- **Menu hierarchy**: `Settings` title -> group labels (`Watching`, `Hands-free`, `Look & sound`, `App`) -> pages with icon, title and a live one-line summary -> sections indented under a `1dp` guide line (the last one stops halfway). `Target apps` sits under `Watching` and opens `TargetAppPickerSheet`.
+- **Chevron semantics**: `›` only ever means "open" (`Target apps`); a page's trailing `⌄` shows its sections and turns to `⌃` to hide them; tapping the page row itself opens the page. The open page is highlighted (`secondaryContainer`) and auto-expanded.
+- **Settings sub-screens**: choosing a page replaces the header with `SettingsSubScreenTopBar` (`←` back + group label + page title) and hides the bottom bar. On phones the title carries a `⌄` and reopens the menu to switch pages, so the menu control never moves between corners. Choosing a section opens its page and scrolls to it. `←` or system Back returns to the tab underneath. On wide screens the menu stays open as a `288dp` permanent sidebar beside the page.
+- **Onboarding**: the tour's last step spotlights the gear (`OnboardingTarget.SETTINGS_CATEGORIES`) over the Home tab.
+
+### Screens
+
+1. **Home ([HomeScreen.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/HomeScreen.kt))**: Glanceable live status capsule + headline + primary Launch / Pause actions (or Android 13+ setup guide when off) -> Quick Setup strip (`Target apps` opening `TargetAppPickerSheet`, active `Detection mode` opening `DetectionModeSheet`) -> borderless 3-column inline telemetry strip (jumps to `Activity`) -> 4 de-duplicated everyday `Quick controls` (`Keep screen on`, `Wave hand to swipe` + inline `Test`, `Mute video ads`, `Show floating button`) -> compact `Sleep timer` with highlighted active preset.
+2. **Rules ([RulesScreen.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/RulesScreen.kt))**: Lightweight inline view chips (`Teach & visual` | `Keyword rules`) to avoid a second heavy tab bar inside the screen. Houses Never-skip teach prompts, visual ad button targets (with Undo delete), collapsible captured screen text, language packs & JSON backup, per-app scope chips, and 6 collapsible keyword rule groups (with Undo removal).
+3. **Activity ([ActivityScreen.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/ActivityScreen.kt))**: Real 7-day skip breakdown chart & trigger summary -> Tap Heatmap summary card (with Undo clear) -> scannable live Detection Activity Log (with Undo clear).
+4. **Settings ([SettingsScreen.kt](file:///c:/Project_Chero/app/src/main/java/com/chero/autoswipe/ui/SettingsScreen.kt))**: Not a tab. Seven pages reached from the settings menu, each a full-screen sub-screen: `Detection & timing`, `Wave & floating button`, `Assistive controls`, `Appearance`, `Audio & feedback`, `System & setup`, `About & legal`. Each page emits one list item per section (`SettingsCategory.sections`), so a menu section maps directly to a scroll index.

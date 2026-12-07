@@ -2,6 +2,7 @@ package com.chero.autoswipe.ui
 
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
@@ -10,9 +11,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 enum class OnboardingTarget {
     HOME_STATUS,
     HOME_OPTIONS,
-    ACTIVITY_TEACH,
-    ACTIVITY_AD_WORDS,
-    SETTINGS_TIMING
+    RULES_TEACH,
+    RULES_KEYWORDS,
+    SETTINGS_CATEGORIES
 }
 
 sealed interface OnboardingStage {
@@ -25,7 +26,7 @@ sealed interface OnboardingStage {
 data class OnboardingStepSpec(
     val target: OnboardingTarget,
     val tabIndex: Int,
-    val activitySegment: Int? = null,
+    val rulesSegment: Int? = null,
     val scrollItemIndex: Int = 0,
     val title: String,
     val description: String,
@@ -39,39 +40,39 @@ object OnboardingTour {
             tabIndex = 0,
             scrollItemIndex = 0,
             title = "Turn on and start watching",
-            description = "Tap the dark button here to turn on Auto-Swipe, or open TikTok right away once Chero is ready.",
+            description = "Turn on Auto-Swipe here, pick your target apps and detection mode below, or launch your video app in one tap.",
             interactiveHint = "You can tap the highlighted button now or press Next."
         ),
         OnboardingStepSpec(
             target = OnboardingTarget.HOME_OPTIONS,
             tabIndex = 0,
-            scrollItemIndex = 2,
-            title = "Pick your hands-free options",
-            description = "Choose whether to keep your screen awake, play a soft beep when skipping, or show the small movable button over TikTok.",
+            scrollItemIndex = 3,
+            title = "Everyday hands-free controls",
+            description = "Keep your screen awake, wave your hand to swipe, mute video ads, show the floating pill, or set a bedtime sleep timer below.",
             interactiveHint = "Try toggling any switch directly, or tap Next."
         ),
         OnboardingStepSpec(
-            target = OnboardingTarget.ACTIVITY_TEACH,
+            target = OnboardingTarget.RULES_TEACH,
             tabIndex = 1,
-            activitySegment = 0,
+            rulesSegment = 0,
             scrollItemIndex = 0,
-            title = "Teach Chero any new ad",
-            description = "If an ad ever does not skip, tap Save Ad Text on the floating button in TikTok. Those words show up here so you can add them in one tap."
+            title = "Teach Chero any ad button",
+            description = "If an icon-only X or ad slips through, capture the screen from the floating pill or import a screenshot here to teach Chero in one tap."
         ),
         OnboardingStepSpec(
-            target = OnboardingTarget.ACTIVITY_AD_WORDS,
+            target = OnboardingTarget.RULES_KEYWORDS,
             tabIndex = 1,
-            activitySegment = 1,
-            scrollItemIndex = 0,
-            title = "Manage saved ad words",
-            description = "Chero already knows common ad words and Skip buttons. Open any group here to add or remove words anytime."
-        ),
-        OnboardingStepSpec(
-            target = OnboardingTarget.SETTINGS_TIMING,
-            tabIndex = 2,
+            rulesSegment = 1,
             scrollItemIndex = 1,
-            title = "Tune timing and test a swipe",
-            description = "Adjust how quickly Chero skips ads and how long it waits between episodes, then tap Try a Test Swipe below to see it work."
+            title = "Manage keyword rules & packs",
+            description = "Open any list to add or remove ad phrases, load regional language packs, or customize rules for a specific app."
+        ),
+        OnboardingStepSpec(
+            target = OnboardingTarget.SETTINGS_CATEGORIES,
+            tabIndex = 0,
+            scrollItemIndex = 0,
+            title = "Every setting in one menu",
+            description = "Tap the gear next to Chero to open Settings. Everything is grouped into Watching, Hands-free, Look & sound, and App. Tap a page, or one of its sections to jump straight there. Inside a page, tap its name to switch pages."
         )
     )
 
@@ -106,6 +107,55 @@ object OnboardingTour {
         is OnboardingStage.TourStep -> {
             if (stage.index > 0) OnboardingStage.TourStep(stage.index - 1) else OnboardingStage.Inactive
         }
+    }
+}
+
+/**
+ * Mandatory read-to-the-end gate for first-run consent: the Terms must be scrolled to the end
+ * before the Privacy Policy opens, and both must be read to the end before the agreement
+ * modal can appear.
+ */
+data class LegalReadingProgress(
+    val page: LegalDocumentType = LegalDocumentType.TERMS,
+    val termsReadToEnd: Boolean = false,
+    val privacyReadToEnd: Boolean = false
+) {
+    val canOpenPrivacy: Boolean get() = termsReadToEnd
+    val canAgree: Boolean get() = termsReadToEnd && privacyReadToEnd
+
+    fun markReadToEnd(document: LegalDocumentType): LegalReadingProgress = when (document) {
+        LegalDocumentType.TERMS -> copy(termsReadToEnd = true)
+        LegalDocumentType.PRIVACY -> if (termsReadToEnd) copy(privacyReadToEnd = true) else this
+    }
+
+    fun openPrivacy(): LegalReadingProgress =
+        if (canOpenPrivacy) copy(page = LegalDocumentType.PRIVACY) else this
+
+    fun backToTerms(): LegalReadingProgress = copy(page = LegalDocumentType.TERMS)
+
+    companion object {
+        /**
+         * True once [scrollValue] is within [tolerancePx] of the end. A document that fits on
+         * screen without scrolling counts as read. [Int.MAX_VALUE] means the scroll container
+         * has not been measured yet, so nothing has been read.
+         */
+        fun hasReachedEnd(scrollValue: Int, maxScroll: Int, tolerancePx: Int): Boolean = when {
+            maxScroll == Int.MAX_VALUE -> false
+            maxScroll <= 0 -> true
+            else -> scrollValue >= maxScroll - tolerancePx.coerceAtLeast(0)
+        }
+
+        val Saver = listSaver<LegalReadingProgress, Any>(
+            save = { listOf(it.page.name, it.termsReadToEnd, it.privacyReadToEnd) },
+            restore = { saved ->
+                LegalReadingProgress(
+                    page = LegalDocumentType.entries.firstOrNull { it.name == saved[0] }
+                        ?: LegalDocumentType.TERMS,
+                    termsReadToEnd = saved[1] as Boolean,
+                    privacyReadToEnd = saved[2] as Boolean
+                )
+            }
+        )
     }
 }
 

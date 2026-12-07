@@ -46,6 +46,7 @@ Its main ideas: video apps already know when a viewer should move on, so Chero r
 - Screen reading: instant Accessibility Tree parsing plus optional Android 11+ on-device OCR backup.
 - Teachability: a live on-screen text inspector adds new phrases in one tap. User-editable keyword lists: `skipButtonKeywords`, `instantAdBadges`, `readyKeywords`, `adKeywords`, `episodeEndKeywords`, `neverSkipKeywords`. Regional rule packs (Tagalog/Filipino, Indonesian/Malay, Vietnamese, Thai, Chinese, Spanish) and rule backup import/export are included.
 - Comfort: keep screen awake, optional soft chime and vibration on each action, swipe speed and swipe path calibration.
+- App structure: three everyday destinations in a bottom bar (**Home** for status and quick controls, **Rules** for teaching and keywords, **Activity** for the log and skip stats). Every setting lives in one left-side **Settings** menu (gear at the top left), grouped into Watching, Hands-free, Look & sound and App, with a live summary under each page. Pages open as full-screen sub-screens with a back arrow, and a page's sections can be jumped to straight from the menu. A labeled **App tour** button replays the 5-step tour.
 - All data and telemetry stay strictly local on device; never fabricate metrics, counters or remote claims.
 - Zero AI-generated images or stock illustrations may ship inside the APK.
 
@@ -53,10 +54,10 @@ Its main ideas: video apps already know when a viewer should move on, so Chero r
 
 - App name: **Chero** (Project Chero).
 - Free to use and share. No pricing, upsell, "Pro" tier or donation nag may appear in the app.
-- Visual direction pinned by user: **Pure Monochrome on White** light-first main app (`#FFFFFF` canvas, `#F4F5F7` subtle tonal surfaces, `#14161A` primary ink and primary CTAs, zero decorative accent color; semantic color strictly reserved for live service status dots: Active green, Ad Timer amber, Cooldown blue, Service Off red).
+- Visual direction pinned by user: **Material You Dynamic Color + First-Class Light & Dark Monochrome Fallback** (wallpaper-derived Material 3 schemes on Android 12+ with monochrome toggle; clean Light `#FFFFFF`/`#F4F5F7`/`#14161A` and Dark `#111318`/`#191C22`/`#F2F4F7` fallbacks on Android 8-11; semantic color reserved for live service status dots: Active green, Ad Timer amber, Cooldown blue, Service Off red) with a 3-destination **bottom navigation bar** (Home, Rules, Activity) and a **left settings drawer** opened from a gear beside the "Chero" wordmark.
 - Typography pinned by user: Native Android **Roboto** system stack with strict Material 3 type scale and tabular numerals (`tnum`).
-- Iconography pinned by user: Curated MIT-licensed **Lucide Icons** fetched online and converted to native Android Vector Drawables (`res/drawable/ic_lucide_*.xml`), plus a clean monochrome geometric adaptive launcher icon.
-- Floating overlay pill over video apps: Matte dark charcoal so it never glares over full-screen playback.
+- Iconography pinned by user: Curated MIT-licensed **Lucide Icons** converted to native Android Vector Drawables (`res/drawable/ic_lucide_*.xml`), plus a clean monochrome geometric adaptive launcher icon.
+- Floating overlay pill over video apps: Matte dark Material You surface (charcoal fallback) so it never glares over full-screen playback.
 
 ## Evidence on Hand
 
@@ -79,5 +80,7 @@ Its main ideas: video apps already know when a viewer should move on, so Chero r
 - Hands-free operation is itself an inclusion feature: wave control and automatic advancing help people with limited hand mobility, fatigue or tremor, not only people doing chores.
 - WCAG 2.2 AA contrast (>= 4.5:1 for all body/metadata ink on white and tonal surfaces).
 - Minimum `48 x 48 dp` touch targets on all interactive buttons, switches, chips and inspector actions.
+- Everyday navigation sits in the bottom bar, within thumb reach for one-handed use and for people with tremor; the settings drawer opens only from its button, never from an edge swipe that could fire by accident.
+- Controls say what they do: the settings gear is announced as "Settings", the tour button is labeled "App tour" rather than a `?` icon, and in the settings menu `›` always means "open" while `⌄` / `⌃` show and hide sections.
 - Respect Android system `font_scale` (verified at `1.3x`) and `Remove animations` preference.
 - Proper edge-to-edge window insets with dark system status/navigation bar icons (`SystemBarStyle.light`) on the white canvas.

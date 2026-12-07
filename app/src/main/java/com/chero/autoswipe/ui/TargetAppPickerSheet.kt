@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
@@ -55,13 +56,7 @@ import com.chero.autoswipe.data.CheroRepository
 import com.chero.autoswipe.data.CheroSettings
 import com.chero.autoswipe.data.InstalledAppInfo
 import com.chero.autoswipe.data.TargetAppCatalog
-import com.chero.autoswipe.ui.theme.CheroBg
-import com.chero.autoswipe.ui.theme.CheroInkMuted
-import com.chero.autoswipe.ui.theme.CheroInkPrimary
-import com.chero.autoswipe.ui.theme.CheroInkSecondary
-import com.chero.autoswipe.ui.theme.CheroOutline
-import com.chero.autoswipe.ui.theme.CheroOutlineStrong
-import com.chero.autoswipe.ui.theme.CheroSurface
+import com.chero.autoswipe.ui.theme.cheroSemanticColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -72,8 +67,11 @@ fun TargetAppPickerSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val semantic = MaterialTheme.cheroSemanticColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by remember { mutableStateOf("") }
+    var showAllPresets by remember { mutableStateOf(false) }
     var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
 
@@ -86,6 +84,16 @@ fun TargetAppPickerSheet(
 
     val installedPkgSet = remember(installedApps) {
         installedApps.map { it.packageName }.toHashSet()
+    }
+
+    val orderedPresets = remember(installedPkgSet, settings.targetPackages) {
+        TargetAppCatalog.presets.sortedWith(
+            compareByDescending<com.chero.autoswipe.data.TargetAppPreset> { preset ->
+                preset.packages.any { it in installedPkgSet }
+            }.thenByDescending { preset ->
+                preset.packages.any { it in settings.targetPackages }
+            }
+        )
     }
 
     val filteredApps = remember(installedApps, searchQuery, settings.targetPackages) {
@@ -137,10 +145,10 @@ fun TargetAppPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        containerColor = CheroBg,
-        contentColor = CheroInkPrimary,
-        scrimColor = Color(0x8014161A),
+        shape = SheetCornerShape,
+        containerColor = scheme.surface,
+        contentColor = scheme.onSurface,
+        scrimColor = semantic.scrim,
         tonalElevation = 0.dp,
         dragHandle = null
     ) {
@@ -161,20 +169,20 @@ fun TargetAppPickerSheet(
                     Text(
                         text = "Target apps",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = CheroInkPrimary
+                        color = scheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Chero stays active inside selected apps and sleeps everywhere else. Tap the mode chip on a selected app to switch Auto, Tap Only, or Swipe + Tap.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CheroInkSecondary
+                        color = scheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(
                         painter = painterResource(R.drawable.ic_lucide_x),
                         contentDescription = "Close",
-                        tint = CheroInkSecondary,
+                        tint = scheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -187,14 +195,14 @@ fun TargetAppPickerSheet(
                     Text(
                         text = "Search installed apps",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = CheroInkMuted
+                        color = scheme.onSurfaceVariant
                     )
                 },
                 leadingIcon = {
                     Icon(
                         painter = painterResource(R.drawable.ic_lucide_search),
                         contentDescription = null,
-                        tint = CheroInkSecondary,
+                        tint = scheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp)
                     )
                 },
@@ -204,7 +212,7 @@ fun TargetAppPickerSheet(
                             Icon(
                                 painter = painterResource(R.drawable.ic_lucide_x),
                                 contentDescription = "Clear search",
-                                tint = CheroInkSecondary,
+                                tint = scheme.onSurfaceVariant,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -213,106 +221,143 @@ fun TargetAppPickerSheet(
                 singleLine = true,
                 shape = ControlCornerShape,
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = CheroBg,
-                    unfocusedContainerColor = CheroBg,
-                    focusedBorderColor = CheroInkPrimary,
-                    unfocusedBorderColor = CheroOutlineStrong,
-                    focusedTextColor = CheroInkPrimary,
-                    unfocusedTextColor = CheroInkPrimary,
-                    cursorColor = CheroInkPrimary
+                    focusedContainerColor = scheme.surface,
+                    unfocusedContainerColor = scheme.surface,
+                    focusedBorderColor = scheme.primary,
+                    unfocusedBorderColor = scheme.outline,
+                    focusedTextColor = scheme.onSurface,
+                    unfocusedTextColor = scheme.onSurface,
+                    cursorColor = scheme.primary
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 6.dp)
             )
 
-            // Quick-select curated video / CDrama app chips
-            if (searchQuery.isBlank()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = "Popular drama & video apps",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = CheroInkSecondary
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        TargetAppCatalog.presets.forEach { preset ->
-                            val selected = preset.packages.any { it in settings.targetPackages }
-                            val installed = preset.packages.any { it in installedPkgSet }
-                            Surface(
-                                onClick = { togglePreset(preset.packages) },
-                                shape = ChipCornerShape,
-                                color = if (selected) CheroInkPrimary else CheroSurface,
-                                border = if (selected) null else BorderStroke(1.dp, CheroOutline),
-                                modifier = Modifier.heightIn(min = 38.dp)
+            HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
+
+            LazyColumn(
+                contentPadding = PaddingValues(bottom = 12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                // Quick-select curated video / CDrama app chips (scrollable inside the list so installed apps are never squeezed off-screen)
+                if (searchQuery.isBlank()) {
+                    item(key = "popular_presets_section") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp, bottom = 10.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                Text(
+                                    text = "Popular drama & video apps",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = scheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = if (showAllPresets) "Compact" else "Show all (${orderedPresets.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = scheme.primary,
+                                    modifier = Modifier
+                                        .clickable { showAllPresets = !showAllPresets }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            if (showAllPresets) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
                                 ) {
-                                    if (selected) {
-                                        Icon(
-                                            painter = painterResource(R.drawable.ic_lucide_check),
-                                            contentDescription = null,
-                                            tint = CheroBg,
-                                            modifier = Modifier.size(13.dp)
+                                    orderedPresets.forEach { preset ->
+                                        val selected = preset.packages.any { it in settings.targetPackages }
+                                        val installed = preset.packages.any { it in installedPkgSet }
+                                        PresetAppChip(
+                                            displayName = preset.displayName,
+                                            selected = selected,
+                                            installed = installed,
+                                            onClick = { togglePreset(preset.packages) }
                                         )
-                                        Spacer(modifier = Modifier.width(5.dp))
                                     }
-                                    Text(
-                                        text = if (installed) preset.displayName else "${preset.displayName} (not installed)",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) CheroBg else if (installed) CheroInkPrimary else CheroInkMuted
-                                    )
+                                }
+                            } else {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 20.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    items(orderedPresets, key = { it.id }) { preset ->
+                                        val selected = preset.packages.any { it in settings.targetPackages }
+                                        val installed = preset.packages.any { it in installedPkgSet }
+                                        PresetAppChip(
+                                            displayName = preset.displayName,
+                                            selected = selected,
+                                            installed = installed,
+                                            onClick = { togglePreset(preset.packages) }
+                                        )
+                                    }
                                 }
                             }
                         }
+                        HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
                     }
                 }
-            }
 
-            HorizontalDivider(thickness = 1.dp, color = CheroOutline)
-
-            if (isLoading) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(24.dp)
-                ) {
+                item(key = "installed_apps_header") {
                     Text(
-                        text = "Loading installed apps...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CheroInkSecondary
+                        text = if (isLoading) {
+                            "Installed apps"
+                        } else {
+                            "Installed apps (${filteredApps.size})"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = scheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp)
                     )
                 }
-            } else if (filteredApps.isEmpty()) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(24.dp)
-                ) {
-                    Text(
-                        text = "No matching apps found.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = CheroInkSecondary
-                    )
-                }
-            } else {
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
+
+                if (isLoading) {
+                    item(key = "loading_state") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp)
+                        ) {
+                            Text(
+                                text = "Loading installed apps...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else if (filteredApps.isEmpty()) {
+                    item(key = "empty_state") {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp)
+                        ) {
+                            Text(
+                                text = "No matching apps found.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
                     items(filteredApps, key = { it.packageName }) { app ->
                         val checked = settings.targetPackages.contains(app.packageName)
                         val activeProfile = TargetAppCatalog.resolveConfiguredProfile(app.packageName, settings)
@@ -322,21 +367,21 @@ fun TargetAppPickerSheet(
                                 .fillMaxWidth()
                                 .heightIn(min = 56.dp)
                                 .clickable { togglePackage(app.packageName) }
-                                .padding(vertical = 6.dp)
+                                .padding(horizontal = 20.dp, vertical = 6.dp)
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
                                     text = app.label,
                                     style = MaterialTheme.typography.bodyLarge,
                                     fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = CheroInkPrimary,
+                                    color = scheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
                                     text = app.packageName,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = CheroInkMuted,
+                                    color = scheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -353,21 +398,21 @@ fun TargetAppPickerSheet(
                                         Toast.makeText(context, hint, Toast.LENGTH_SHORT).show()
                                     },
                                     shape = ChipCornerShape,
-                                    color = CheroSurface,
-                                    border = BorderStroke(1.dp, CheroOutline),
+                                    color = scheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, scheme.outlineVariant),
                                     modifier = Modifier
                                         .padding(end = 6.dp)
-                                        .heightIn(min = 36.dp)
+                                        .heightIn(min = 38.dp)
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                                     ) {
                                         Text(
                                             text = activeProfile.label,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Medium,
-                                            color = CheroInkPrimary,
+                                            color = scheme.onSurface,
                                             maxLines = 1
                                         )
                                     }
@@ -377,9 +422,9 @@ fun TargetAppPickerSheet(
                                 checked = checked,
                                 onCheckedChange = { togglePackage(app.packageName) },
                                 colors = CheckboxDefaults.colors(
-                                    checkedColor = CheroInkPrimary,
-                                    uncheckedColor = CheroOutlineStrong,
-                                    checkmarkColor = CheroBg
+                                    checkedColor = scheme.primary,
+                                    uncheckedColor = scheme.outline,
+                                    checkmarkColor = scheme.onPrimary
                                 )
                             )
                         }
@@ -387,7 +432,7 @@ fun TargetAppPickerSheet(
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CheroOutline)
+            HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
 
             CheroPrimaryButton(
                 text = "Done",
@@ -395,6 +440,50 @@ fun TargetAppPickerSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PresetAppChip(
+    displayName: String,
+    selected: Boolean,
+    installed: Boolean,
+    onClick: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        shape = ChipCornerShape,
+        color = if (selected) scheme.primary else scheme.surfaceContainerLow,
+        border = if (selected) null else BorderStroke(1.dp, scheme.outlineVariant),
+        modifier = Modifier.heightIn(min = 36.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            if (selected) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_lucide_check),
+                    contentDescription = null,
+                    tint = scheme.onPrimary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+            }
+            Text(
+                text = if (installed) displayName else "$displayName (not installed)",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) {
+                    scheme.onPrimary
+                } else if (installed) {
+                    scheme.onSurface
+                } else {
+                    scheme.onSurfaceVariant
+                },
+                maxLines = 1
             )
         }
     }

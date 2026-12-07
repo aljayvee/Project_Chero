@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -31,6 +32,7 @@ import com.chero.autoswipe.data.CheroSettings
 import com.chero.autoswipe.data.DetectionMode
 import com.chero.autoswipe.data.EnginePhase
 import com.chero.autoswipe.data.TargetAppCatalog
+import com.chero.autoswipe.engine.OverlayTouchGuard
 import com.chero.autoswipe.engine.SleepTimerPolicy
 import kotlin.math.abs
 
@@ -51,11 +53,14 @@ object FloatingPillPolicy {
         onlyShowPillInTargetApp: Boolean,
         inTargetApp: Boolean,
         phase: EnginePhase,
-        actionOffered: Boolean = false
+        actionOffered: Boolean = false,
+        assistiveTouchDockEnabled: Boolean = false
     ): Boolean {
         return when {
             isMenuAttached -> false
             !showFloatingPill -> false
+            // Assistive large touch dock stays available in target apps even when the system Accessibility button is on
+            assistiveTouchDockEnabled -> !onlyShowPillInTargetApp || inTargetApp
             // Keep the pill up while Undo / Never skip is offered, even if the ad phase already ended
             actionOffered && inTargetApp -> true
             accessibilityButtonAvailable -> isActiveAdPhase(phase) && (!onlyShowPillInTargetApp || inTargetApp)
@@ -68,13 +73,22 @@ object FloatingPillPolicy {
         phase: EnginePhase,
         isExpanded: Boolean,
         isDragging: Boolean,
-        actionOffered: Boolean = false
+        actionOffered: Boolean = false,
+        assistiveTouchDockEnabled: Boolean = false
     ): Boolean {
         return dimPillWhileWatching &&
+            !assistiveTouchDockEnabled &&
             (phase == EnginePhase.WATCHING || phase == EnginePhase.USER_INTERACTING) &&
             !isExpanded &&
             !isDragging &&
             !actionOffered
+    }
+
+    /** Quick-menu button text; each tap moves Ads only -> Ads + Ep -> Ads + Ep + Shorts -> Ads only. */
+    fun autoNextToggleLabel(detectionMode: DetectionMode): String = when (detectionMode) {
+        DetectionMode.ADS_AND_EPISODES -> "Auto-Next: Episodes"
+        DetectionMode.ADS_EPISODES_SHORTS -> "Auto-Next: Ep + Shorts"
+        else -> "Auto-Next: Off"
     }
 
     fun pillLabel(
@@ -90,6 +104,7 @@ object FloatingPillPolicy {
                 isAdMuted -> "Ad · Muted"
                 activeAppProfile == AppActionProfile.TAP_ONLY -> "Chero · Tap Only"
                 detectionMode == DetectionMode.ADS_AND_EPISODES -> "Chero · Auto-Ep"
+                detectionMode == DetectionMode.ADS_EPISODES_SHORTS -> "Chero · Ep+Shorts"
                 else -> "Chero · On"
             }
             EnginePhase.USER_INTERACTING -> "Chero · Holding"
@@ -123,9 +138,10 @@ object FloatingPillPolicy {
                 isAdMuted -> "Ad muted (waiting for Skip)"
                 activeAppProfile == AppActionProfile.TAP_ONLY -> "Watching (Tap Skip Only)"
                 detectionMode == DetectionMode.ADS_AND_EPISODES -> "Watching ads & episodes"
+                detectionMode == DetectionMode.ADS_EPISODES_SHORTS -> "Watching ads, episodes & Shorts"
                 else -> "Watching for ads"
             }
-            EnginePhase.USER_INTERACTING -> if (detectionMode == DetectionMode.ADS_AND_EPISODES) {
+            EnginePhase.USER_INTERACTING -> if (detectionMode.isAutoNext) {
                 "Holding auto-next"
             } else {
                 "Paused while interacting"
@@ -167,6 +183,9 @@ class FloatingOverlayManager(
     private val onTogglePause: () -> Unit,
     private val onToggleAutoNextEpisode: () -> Unit = {},
     private val onSwipeNow: () -> Unit,
+    private val onSwipeBack: () -> Unit = {},
+    private val onPlayPauseVideo: () -> Unit = {},
+    private val onWakeHandGestures: () -> Unit = {},
     private val onLaunchTikTok: () -> Unit = {},
     private val onCaptureScreenText: () -> Unit,
     private val onPositionChanged: (Int, Int) -> Unit = { _, _ -> },
@@ -174,8 +193,10 @@ class FloatingOverlayManager(
     private val onNeverSkipThis: () -> Unit = {}
 ) {
     companion object {
+        private const val TAG = "CheroOverlay"
         private const val MENU_AUTO_DISMISS_MS = 6000L
         private const val MENU_OUTSIDE_TOUCH_GRACE_MS = 220L
+        private const val OUTSIDE_DISMISS_REOPEN_GUARD_MS = 380L
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -191,6 +212,9 @@ class FloatingOverlayManager(
     private var actionPanel: LinearLayout? = null
     private var pillEpisodeModeChip: TextView? = null
     private var pillOfferChip: TextView? = null
+    private var pillWakeHandChip: TextView? = null
+    private var dockPauseButton: TextView? = null
+    private var dockWakeHandButton: TextView? = null
     private var renderedChipOffer: PillOffer? = null
     private var layoutParams: WindowManager.LayoutParams? = null
     private var isAttached = false
@@ -199,6 +223,8 @@ class FloatingOverlayManager(
     private var isDimmed = false
     private var lastDotColor: Int? = null
     private var lastLabel: String? = null
+    private var activeAssistiveDock: Boolean? = null
+    private val touchGuard = OverlayTouchGuard()
 
     // Accessibility-button quick-action menu card
     private var menuContainer: LinearLayout? = null
@@ -209,14 +235,77 @@ class FloatingOverlayManager(
     private var menuEpisodeModeButton: TextView? = null
     private var menuPrimaryContextButton: TextView? = null
     private var menuCaptureButton: TextView? = null
+    private var menuWakeHandButton: TextView? = null
     private var menuUndoButton: TextView? = null
     private var menuNeverSkipButton: TextView? = null
     private var isMenuAttached = false
     private var menuOpenedAtMs: Long = 0L
+    private var lastOutsideDismissAtMs: Long = 0L
 
     // Independent 1x1 invisible keep-awake window so screen stays awake even when pill is hidden
     private var keepAwakeView: View? = null
     private var isKeepAwakeAttached = false
+
+    private data class OverlayPalette(
+        val pillFill: Int,
+        val menuFill: Int,
+        val drawerFill: Int,
+        val border: Int,
+        val divider: Int,
+        val buttonFill: Int,
+        val primaryFill: Int,
+        val primaryInk: Int,
+        val textPrimary: Int,
+        val textSecondary: Int
+    )
+
+    private fun resolveOverlayPalette(dynamicEnabled: Boolean): OverlayPalette {
+        if (dynamicEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return try {
+                val neutral900 = ContextCompat.getColor(context, android.R.color.system_neutral1_900)
+                val neutral800 = ContextCompat.getColor(context, android.R.color.system_neutral2_800)
+                val neutral500 = ContextCompat.getColor(context, android.R.color.system_neutral2_500)
+                val neutral50 = ContextCompat.getColor(context, android.R.color.system_neutral1_50)
+                val neutral200 = ContextCompat.getColor(context, android.R.color.system_neutral2_200)
+                val accent200 = ContextCompat.getColor(context, android.R.color.system_accent1_200)
+                val accent900 = ContextCompat.getColor(context, android.R.color.system_accent1_900)
+                OverlayPalette(
+                    pillFill = withAlpha(neutral900, 0xEB),
+                    menuFill = withAlpha(neutral900, 0xF5),
+                    drawerFill = withAlpha(neutral900, 0xF2),
+                    border = withAlpha(neutral500, 0x52),
+                    divider = neutral800,
+                    buttonFill = neutral800,
+                    primaryFill = accent200,
+                    primaryInk = accent900,
+                    textPrimary = neutral50,
+                    textSecondary = neutral200
+                )
+            } catch (_: Throwable) {
+                charcoalFallbackPalette()
+            }
+        }
+        return charcoalFallbackPalette()
+    }
+
+    private fun charcoalFallbackPalette(): OverlayPalette = OverlayPalette(
+        pillFill = Color.parseColor("#EB14161A"),
+        menuFill = Color.parseColor("#F514161A"),
+        drawerFill = Color.parseColor("#F214161A"),
+        border = Color.parseColor("#2EFFFFFF"),
+        divider = Color.parseColor("#242934"),
+        buttonFill = Color.parseColor("#20242C"),
+        primaryFill = Color.parseColor("#F8FAFC"),
+        primaryInk = Color.parseColor("#14161A"),
+        textPrimary = Color.parseColor("#F8FAFC"),
+        textSecondary = Color.parseColor("#CBD5E1")
+    )
+
+    private fun withAlpha(color: Int, alpha: Int): Int {
+        return (color and 0x00FFFFFF) or ((alpha and 0xFF) shl 24)
+    }
+
+    private var activePaletteDynamic: Boolean? = null
 
     private var accessibilityButtonAvailable = false
     private var latestRuntime: CheroRuntimeState = CheroRuntimeState()
@@ -276,6 +365,9 @@ class FloatingOverlayManager(
             latestSettings = settings
             if (isMenuAttached) {
                 dismissQuickActionMenuInternal()
+            } else if (SystemClock.uptimeMillis() - lastOutsideDismissAtMs < OUTSIDE_DISMISS_REOPEN_GUARD_MS) {
+                // This Accessibility-button click was the tap that just dismissed the open menu via ACTION_OUTSIDE
+                lastOutsideDismissAtMs = 0L
             } else {
                 showQuickActionMenuInternal(runtime, settings)
             }
@@ -344,7 +436,15 @@ class FloatingOverlayManager(
     private fun reconcileOverlays(runtime: CheroRuntimeState, settings: CheroSettings) {
         val inTargetApp = isInTargetApp(runtime, settings)
 
-        // Keep screen awake independently of pill visibility while watching TikTok
+        if (activePaletteDynamic != null && activePaletteDynamic != settings.dynamicColorEnabled) {
+            if (isAttached) detachPill()
+            if (isMenuAttached) detachMenu()
+        }
+        if (activeAssistiveDock != null && activeAssistiveDock != settings.assistiveTouchDockEnabled) {
+            if (isAttached) detachPill()
+        }
+
+        // Keep screen awake independently of pill visibility while watching target apps
         val wantKeepAwake = settings.keepScreenAwake && settings.monitoringEnabled && inTargetApp
         updateKeepAwake(wantKeepAwake)
 
@@ -359,7 +459,8 @@ class FloatingOverlayManager(
             onlyShowPillInTargetApp = settings.onlyShowPillInTargetApp,
             inTargetApp = inTargetApp,
             phase = runtime.phase,
-            actionOffered = currentOffer() != null
+            actionOffered = currentOffer() != null,
+            assistiveTouchDockEnabled = settings.assistiveTouchDockEnabled
         )
 
         if (!shouldShowPill) {
@@ -417,13 +518,15 @@ class FloatingOverlayManager(
         val inTargetApp = isInTargetApp(runtime, settings)
 
         if (!isMenuAttached) {
+            val palette = resolveOverlayPalette(settings.dynamicColorEnabled)
+            activePaletteDynamic = settings.dynamicColorEnabled
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(12), dp(12), dp(12))
                 background = roundedBg(
-                    fillColor = Color.parseColor("#F514161A"),
-                    radiusPx = dp(12).toFloat(),
-                    strokeColor = Color.parseColor("#2EFFFFFF")
+                    fillColor = palette.menuFill,
+                    radiusPx = dp(14).toFloat(),
+                    strokeColor = palette.border
                 )
                 elevation = dp(3).toFloat()
             }
@@ -442,7 +545,7 @@ class FloatingOverlayManager(
             }
 
             val title = TextView(context).apply {
-                setTextColor(Color.parseColor("#F8FAFC"))
+                setTextColor(palette.textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
             }
@@ -451,7 +554,7 @@ class FloatingOverlayManager(
             headerRow.addView(title)
 
             val subtitle = TextView(context).apply {
-                setTextColor(Color.parseColor("#A6B0BF"))
+                setTextColor(palette.textSecondary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 setPadding(dp(17), dp(2), 0, dp(10))
             }
@@ -463,13 +566,13 @@ class FloatingOverlayManager(
                 ).apply {
                     bottomMargin = dp(10)
                 }
-                setBackgroundColor(Color.parseColor("#242934"))
+                setBackgroundColor(palette.divider)
             }
 
             val undoBtn = makeMenuButton(
                 title = "Undo Last Skip",
-                fillColor = Color.parseColor("#20242C"),
-                textColor = Color.parseColor("#F8FAFC"),
+                fillColor = palette.buttonFill,
+                textColor = palette.textPrimary,
                 iconRes = R.drawable.ic_lucide_rotate_ccw,
                 bottomMarginDp = 8
             ) {
@@ -479,8 +582,8 @@ class FloatingOverlayManager(
 
             val neverSkipBtn = makeMenuButton(
                 title = "Never Skip This…",
-                fillColor = Color.parseColor("#20242C"),
-                textColor = Color.parseColor("#F8FAFC"),
+                fillColor = palette.buttonFill,
+                textColor = palette.textPrimary,
                 iconRes = R.drawable.ic_lucide_check,
                 bottomMarginDp = 8
             ) {
@@ -490,8 +593,8 @@ class FloatingOverlayManager(
 
             val pauseBtn = makeMenuButton(
                 title = "Pause Auto-Swipe",
-                fillColor = Color.parseColor("#F8FAFC"),
-                textColor = Color.parseColor("#14161A"),
+                fillColor = palette.primaryFill,
+                textColor = palette.primaryInk,
                 iconRes = R.drawable.ic_lucide_pause,
                 bottomMarginDp = 8
             ) {
@@ -500,9 +603,9 @@ class FloatingOverlayManager(
             }
 
             val episodeModeBtn = makeMenuButton(
-                title = "Auto-Next Ep: Off",
-                fillColor = Color.parseColor("#20242C"),
-                textColor = Color.parseColor("#F8FAFC"),
+                title = "Auto-Next: Off",
+                fillColor = palette.buttonFill,
+                textColor = palette.textPrimary,
                 iconRes = R.drawable.ic_lucide_play,
                 bottomMarginDp = 8
             ) {
@@ -512,8 +615,8 @@ class FloatingOverlayManager(
 
             val contextBtn = makeMenuButton(
                 title = "Swipe Now",
-                fillColor = Color.parseColor("#20242C"),
-                textColor = Color.parseColor("#F8FAFC"),
+                fillColor = palette.buttonFill,
+                textColor = palette.textPrimary,
                 iconRes = R.drawable.ic_lucide_chevrons_up,
                 bottomMarginDp = 8
             ) {
@@ -527,9 +630,9 @@ class FloatingOverlayManager(
             }
 
             val captureBtn = makeMenuButton(
-                title = "Save Ad Text",
-                fillColor = Color.parseColor("#20242C"),
-                textColor = Color.parseColor("#F8FAFC"),
+                title = "Capture Screen",
+                fillColor = palette.buttonFill,
+                textColor = palette.textPrimary,
                 iconRes = R.drawable.ic_lucide_scan_text,
                 bottomMarginDp = 8
             ) {
@@ -537,10 +640,21 @@ class FloatingOverlayManager(
                 onCaptureScreenText()
             }
 
+            val wakeHandBtn = makeMenuButton(
+                title = "Hand Gestures (8s)",
+                fillColor = palette.buttonFill,
+                textColor = palette.textPrimary,
+                iconRes = R.drawable.ic_lucide_hand,
+                bottomMarginDp = 8
+            ) {
+                dismissQuickActionMenuInternal()
+                onWakeHandGestures()
+            }
+
             val openCheroBtn = makeMenuButton(
                 title = "Open Chero",
-                fillColor = Color.parseColor("#20242C"),
-                textColor = Color.parseColor("#D1D9E6"),
+                fillColor = palette.buttonFill,
+                textColor = palette.textSecondary,
                 iconRes = R.drawable.ic_lucide_external_link,
                 bottomMarginDp = 0
             ) {
@@ -559,12 +673,15 @@ class FloatingOverlayManager(
             card.addView(pauseBtn)
             card.addView(episodeModeBtn)
             card.addView(contextBtn)
+            card.addView(wakeHandBtn)
             card.addView(captureBtn)
             card.addView(openCheroBtn)
 
             card.setOnTouchListener { _, event ->
                 if (event.action == MotionEvent.ACTION_OUTSIDE) {
-                    if (SystemClock.uptimeMillis() - menuOpenedAtMs >= MENU_OUTSIDE_TOUCH_GRACE_MS) {
+                    val now = SystemClock.uptimeMillis()
+                    if (now - menuOpenedAtMs >= MENU_OUTSIDE_TOUCH_GRACE_MS) {
+                        lastOutsideDismissAtMs = now
                         dismissQuickActionMenuInternal()
                     }
                     true
@@ -600,13 +717,15 @@ class FloatingOverlayManager(
                 menuPauseButton = pauseBtn
                 menuEpisodeModeButton = episodeModeBtn
                 menuPrimaryContextButton = contextBtn
+                menuWakeHandButton = wakeHandBtn
                 menuCaptureButton = captureBtn
                 menuUndoButton = undoBtn
                 menuNeverSkipButton = neverSkipBtn
                 isMenuAttached = true
                 menuOpenedAtMs = SystemClock.uptimeMillis()
                 card.post { refreshOverlayBounds() }
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to attach quick-action menu", t)
                 isMenuAttached = false
             }
         }
@@ -644,32 +763,33 @@ class FloatingOverlayManager(
             "Swipes today: ${runtime.swipesToday}"
         }
 
+        val palette = resolveOverlayPalette(settings.dynamicColorEnabled)
         val isMonitoring = settings.monitoringEnabled
         menuPauseButton?.let { btn ->
             val label = if (isMonitoring) "Pause Auto-Swipe" else "Resume Auto-Swipe"
             val iconRes = if (isMonitoring) R.drawable.ic_lucide_pause else R.drawable.ic_lucide_play
             btn.text = label
-            applyButtonIcon(btn, iconRes, Color.parseColor("#14161A"))
+            applyButtonIcon(btn, iconRes, palette.primaryInk)
         }
 
-        val isAutoEp = settings.detectionMode == DetectionMode.ADS_AND_EPISODES
+        val isAutoEp = settings.detectionMode.isAutoNext
         menuEpisodeModeButton?.let { btn ->
-            btn.text = if (isAutoEp) "Auto-Next Ep: On" else "Auto-Next Ep: Off"
+            btn.text = FloatingPillPolicy.autoNextToggleLabel(settings.detectionMode)
             applyButtonIcon(
                 btn,
                 if (isAutoEp) R.drawable.ic_lucide_check else R.drawable.ic_lucide_play,
-                Color.parseColor("#F8FAFC")
+                palette.textPrimary
             )
         }
 
         menuPrimaryContextButton?.let { btn ->
             if (inTargetApp) {
                 btn.text = "Swipe Now"
-                applyButtonIcon(btn, R.drawable.ic_lucide_chevrons_up, Color.parseColor("#F8FAFC"))
+                applyButtonIcon(btn, R.drawable.ic_lucide_chevrons_up, palette.textPrimary)
             } else {
                 val targetLabel = TargetAppCatalog.resolvePrimaryTargetApp(context, settings)?.label ?: "Target App"
                 btn.text = "Launch $targetLabel"
-                applyButtonIcon(btn, R.drawable.ic_lucide_arrow_up_right, Color.parseColor("#F8FAFC"))
+                applyButtonIcon(btn, R.drawable.ic_lucide_arrow_up_right, palette.textPrimary)
             }
         }
 
@@ -678,6 +798,9 @@ class FloatingOverlayManager(
         } else {
             View.GONE
         }
+
+        val showWakeHand = settings.handGestureEnabled && settings.handGestureOnDemandWake && inTargetApp
+        menuWakeHandButton?.visibility = if (showWakeHand) View.VISIBLE else View.GONE
 
         val offer = if (inTargetApp) currentOffer() else null
         menuUndoButton?.visibility = if (offer == PillOffer.UNDO) View.VISIBLE else View.GONE
@@ -709,6 +832,7 @@ class FloatingOverlayManager(
         menuPauseButton = null
         menuEpisodeModeButton = null
         menuPrimaryContextButton = null
+        menuWakeHandButton = null
         menuCaptureButton = null
         menuUndoButton = null
         menuNeverSkipButton = null
@@ -719,6 +843,9 @@ class FloatingOverlayManager(
     @SuppressLint("ClickableViewAccessibility")
     private fun ensurePillAttached(settings: CheroSettings) {
         if (isAttached) return
+        val palette = resolveOverlayPalette(settings.dynamicColorEnabled)
+        activePaletteDynamic = settings.dynamicColorEnabled
+        activeAssistiveDock = settings.assistiveTouchDockEnabled
 
         val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -729,7 +856,7 @@ class FloatingOverlayManager(
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(8), dp(10), dp(8))
-            background = roundedBg(Color.parseColor("#EB14161A"), dp(20).toFloat(), Color.parseColor("#2EFFFFFF"))
+            background = roundedBg(palette.pillFill, dp(22).toFloat(), palette.border)
             elevation = dp(2).toFloat()
         }
 
@@ -742,7 +869,7 @@ class FloatingOverlayManager(
 
         val label = TextView(context).apply {
             text = "Chero"
-            setTextColor(Color.parseColor("#F8FAFC"))
+            setTextColor(palette.textPrimary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             setPadding(0, 0, dp(8), 0)
@@ -750,7 +877,7 @@ class FloatingOverlayManager(
 
         val chevron = TextView(context).apply {
             text = "▾"
-            setTextColor(Color.parseColor("#CBD5E1"))
+            setTextColor(palette.textSecondary)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
             setPadding(dp(6), dp(2), dp(4), dp(2))
             setOnClickListener {
@@ -769,15 +896,14 @@ class FloatingOverlayManager(
         }
 
         // High-contrast offer chip ("Undo", then "Never skip…"), only visible for a few seconds.
-        // It consumes its own touches, so tapping it never toggles pause or starts a drag.
         val offerChip = TextView(context).apply {
-            setTextColor(Color.parseColor("#14161A"))
+            setTextColor(palette.primaryInk)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
-            minHeight = dp(36)
+            minHeight = dp(38)
             setPadding(dp(10), dp(4), dp(12), dp(4))
-            background = solidRoundedBg(Color.parseColor("#F8FAFC"), dp(18).toFloat())
+            background = solidRoundedBg(palette.primaryFill, dp(18).toFloat())
             compoundDrawablePadding = dp(6)
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -803,7 +929,7 @@ class FloatingOverlayManager(
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            background = roundedBg(Color.parseColor("#F214161A"), dp(12).toFloat(), Color.parseColor("#2EFFFFFF"))
+            background = roundedBg(palette.drawerFill, dp(14).toFloat(), palette.border)
             elevation = dp(3).toFloat()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -814,8 +940,8 @@ class FloatingOverlayManager(
         }
 
         val episodeChip = makeActionChip(
-            if (settings.detectionMode == DetectionMode.ADS_AND_EPISODES) "Auto-Next Ep: On" else "Auto-Next Ep: Off",
-            "#F8FAFC",
+            FloatingPillPolicy.autoNextToggleLabel(settings.detectionMode),
+            palette.textPrimary,
             R.drawable.ic_lucide_play
         ) {
             isExpanded = false
@@ -825,19 +951,29 @@ class FloatingOverlayManager(
         }
         pillEpisodeModeChip = episodeChip
         drawer.addView(episodeChip)
-        drawer.addView(makeActionChip("Skip Now", "#F8FAFC", R.drawable.ic_lucide_chevrons_up) {
+        val wakeHandChip = makeActionChip("Hand Gestures (8s)", palette.textPrimary, R.drawable.ic_lucide_hand) {
+            isExpanded = false
+            drawer.visibility = View.GONE
+            chevron.text = "▾"
+            onWakeHandGestures()
+        }.apply {
+            visibility = if (settings.handGestureEnabled && settings.handGestureOnDemandWake) View.VISIBLE else View.GONE
+        }
+        pillWakeHandChip = wakeHandChip
+        drawer.addView(wakeHandChip)
+        drawer.addView(makeActionChip("Skip Now", palette.textPrimary, R.drawable.ic_lucide_chevrons_up) {
             isExpanded = false
             drawer.visibility = View.GONE
             chevron.text = "▾"
             onSwipeNow()
         })
-        drawer.addView(makeActionChip("Save Ad Text", "#F8FAFC", R.drawable.ic_lucide_scan_text) {
+        drawer.addView(makeActionChip("Capture Screen", palette.textPrimary, R.drawable.ic_lucide_scan_text) {
             isExpanded = false
             drawer.visibility = View.GONE
             chevron.text = "▾"
             onCaptureScreenText()
         })
-        drawer.addView(makeActionChip("Open Chero", "#CBD5E1", R.drawable.ic_lucide_external_link) {
+        drawer.addView(makeActionChip("Open Chero", palette.textSecondary, R.drawable.ic_lucide_external_link) {
             isExpanded = false
             drawer.visibility = View.GONE
             chevron.text = "▾"
@@ -848,13 +984,84 @@ class FloatingOverlayManager(
         })
 
         root.addView(pillRow)
+
+        var createdDockPauseBtn: TextView? = null
+        var createdDockWakeHandBtn: TextView? = null
+        if (settings.assistiveTouchDockEnabled) {
+            val dock = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                background = roundedBg(palette.drawerFill, dp(12).toFloat(), palette.border)
+                layoutParams = LinearLayout.LayoutParams(
+                    dp(168),
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(6)
+                }
+            }
+
+            dock.addView(
+                makeAssistiveDockButton(
+                    title = "Next",
+                    description = "Next video",
+                    fillColor = palette.primaryFill,
+                    textColor = palette.primaryInk,
+                    iconRes = R.drawable.ic_lucide_chevrons_up,
+                    bottomMarginDp = 6
+                ) { onSwipeNow() }
+            )
+            dock.addView(
+                makeAssistiveDockButton(
+                    title = "Back",
+                    description = "Previous video",
+                    fillColor = palette.buttonFill,
+                    textColor = palette.textPrimary,
+                    iconRes = R.drawable.ic_lucide_chevron_down,
+                    bottomMarginDp = 6
+                ) { onSwipeBack() }
+            )
+            dock.addView(
+                makeAssistiveDockButton(
+                    title = "Play / Pause",
+                    description = "Play or pause video",
+                    fillColor = palette.buttonFill,
+                    textColor = palette.textPrimary,
+                    iconRes = R.drawable.ic_lucide_play,
+                    bottomMarginDp = 6
+                ) { onPlayPauseVideo() }
+            )
+            val wakeDockBtn = makeAssistiveDockButton(
+                title = "Gestures (8s)",
+                description = "Wake hand-gesture camera for 8 seconds",
+                fillColor = palette.buttonFill,
+                textColor = palette.textPrimary,
+                iconRes = R.drawable.ic_lucide_hand,
+                bottomMarginDp = 6
+            ) { onWakeHandGestures() }.apply {
+                visibility = if (settings.handGestureEnabled && settings.handGestureOnDemandWake) View.VISIBLE else View.GONE
+            }
+            createdDockWakeHandBtn = wakeDockBtn
+            dock.addView(wakeDockBtn)
+            val pauseDockBtn = makeAssistiveDockButton(
+                title = if (settings.monitoringEnabled) "Pause Chero" else "Resume Chero",
+                description = "Pause or resume Chero auto-swipe",
+                fillColor = palette.buttonFill,
+                textColor = palette.textPrimary,
+                iconRes = if (settings.monitoringEnabled) R.drawable.ic_lucide_pause else R.drawable.ic_lucide_play,
+                bottomMarginDp = 0
+            ) { onTogglePause() }
+            createdDockPauseBtn = pauseDockBtn
+            dock.addView(pauseDockBtn)
+            root.addView(dock)
+        }
+
         root.addView(drawer)
 
         val (startX, startY) = clampOffsets(
             rawX = if (settings.pillOffsetX >= 0) settings.pillOffsetX else dp(12),
             rawY = if (settings.pillOffsetY >= 0) settings.pillOffsetY else dp(110),
-            viewW = dp(150),
-            viewH = dp(44)
+            viewW = if (settings.assistiveTouchDockEnabled) dp(176) else dp(150),
+            viewH = if (settings.assistiveTouchDockEnabled) dp(296) else dp(44)
         )
 
         val params = WindowManager.LayoutParams(
@@ -873,42 +1080,52 @@ class FloatingOverlayManager(
             refreshOverlayBounds()
         }
 
-        // Smooth drag-or-tap touch handler on the main pill
+        // Smooth drag-or-tap touch handler on the main pill (respects position lock & tremor tap guard)
         var initialX = 0
         var initialY = 0
         var initialTouchX = 0f
         var initialTouchY = 0f
+        var pillDownUptimeMs = 0L
 
         pillRow.setOnTouchListener { _, event ->
+            val currentSettings = latestSettings
+            val positionLocked = currentSettings.lockOverlayPosition
+            val tremorActive = currentSettings.assistiveTouchDockEnabled ||
+                currentSettings.tremorTouchDebounceMs > 0L ||
+                currentSettings.tremorTouchHoldMs > 0L
+            val effectiveDragSlop = if (tremorActive) (touchSlop * 2.4f).toInt() else touchSlop
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     initialX = params.x
                     initialY = params.y
                     initialTouchX = event.rawX
                     initialTouchY = event.rawY
+                    pillDownUptimeMs = SystemClock.uptimeMillis()
                     isDragging = false
                     applyAlpha(dim = false)
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
-                    val dx = (initialTouchX - event.rawX).toInt()
-                    val dy = (event.rawY - initialTouchY).toInt()
-                    if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
-                        isDragging = true
-                    }
-                    if (isDragging && isAttached) {
-                        val (clampedX, clampedY) = clampOffsets(
-                            rawX = initialX + dx,
-                            rawY = initialY + dy,
-                            viewW = root.width.coerceAtLeast(dp(120)),
-                            viewH = root.height.coerceAtLeast(dp(44))
-                        )
-                        params.x = clampedX
-                        params.y = clampedY
-                        try {
-                            windowManager.updateViewLayout(root, params)
-                            refreshOverlayBounds()
-                        } catch (_: Throwable) {
+                    if (!positionLocked) {
+                        val dx = (initialTouchX - event.rawX).toInt()
+                        val dy = (event.rawY - initialTouchY).toInt()
+                        if (abs(dx) > effectiveDragSlop || abs(dy) > effectiveDragSlop) {
+                            isDragging = true
+                        }
+                        if (isDragging && isAttached) {
+                            val (clampedX, clampedY) = clampOffsets(
+                                rawX = initialX + dx,
+                                rawY = initialY + dy,
+                                viewW = root.width.coerceAtLeast(dp(120)),
+                                viewH = root.height.coerceAtLeast(dp(44))
+                            )
+                            params.x = clampedX
+                            params.y = clampedY
+                            try {
+                                windowManager.updateViewLayout(root, params)
+                                refreshOverlayBounds()
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                     true
@@ -920,7 +1137,16 @@ class FloatingOverlayManager(
                         refreshOverlayBounds()
                         onPositionChanged(params.x, params.y)
                     } else if (event.action == MotionEvent.ACTION_UP) {
-                        onTogglePause()
+                        val tapResult = touchGuard.evaluateTap(
+                            downAtMs = pillDownUptimeMs,
+                            upAtMs = SystemClock.uptimeMillis(),
+                            movedOffTarget = false,
+                            holdRequiredMs = currentSettings.tremorTouchHoldMs,
+                            debounceMs = currentSettings.tremorTouchDebounceMs
+                        )
+                        if (tapResult.accepted) {
+                            onTogglePause()
+                        }
                     }
                     true
                 }
@@ -936,13 +1162,16 @@ class FloatingOverlayManager(
             expandButton = chevron
             actionPanel = drawer
             pillOfferChip = offerChip
+            dockPauseButton = createdDockPauseBtn
+            dockWakeHandButton = createdDockWakeHandBtn
             renderedChipOffer = null
             layoutParams = params
             isAttached = true
             lastDotColor = null
             lastLabel = null
             root.post { refreshOverlayBounds() }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed to attach floating pill", t)
             isAttached = false
             lastOverlayBounds = null
         }
@@ -968,8 +1197,22 @@ class FloatingOverlayManager(
             statusText?.text = label
         }
 
-        val isAutoEp = settings.detectionMode == DetectionMode.ADS_AND_EPISODES
-        pillEpisodeModeChip?.text = if (isAutoEp) "Auto-Next Ep: On" else "Auto-Next Ep: Off"
+        pillEpisodeModeChip?.text = FloatingPillPolicy.autoNextToggleLabel(settings.detectionMode)
+
+        val showWake = settings.handGestureEnabled && settings.handGestureOnDemandWake
+        pillWakeHandChip?.visibility = if (showWake) View.VISIBLE else View.GONE
+        dockWakeHandButton?.visibility = if (showWake) View.VISIBLE else View.GONE
+
+        dockPauseButton?.let { btn ->
+            val palette = resolveOverlayPalette(settings.dynamicColorEnabled)
+            val isMonitoring = settings.monitoringEnabled
+            btn.text = if (isMonitoring) "Pause Chero" else "Resume Chero"
+            applyButtonIcon(
+                btn,
+                if (isMonitoring) R.drawable.ic_lucide_pause else R.drawable.ic_lucide_play,
+                palette.textPrimary
+            )
+        }
 
         val offer = currentOffer()
         pillOfferChip?.let { chip ->
@@ -980,7 +1223,8 @@ class FloatingOverlayManager(
                     PillOffer.UNDO -> R.drawable.ic_lucide_rotate_ccw
                     PillOffer.NEVER_SKIP -> R.drawable.ic_lucide_check
                 }
-                applyButtonIcon(chip, iconRes, Color.parseColor("#14161A"))
+                val palette = resolveOverlayPalette(settings.dynamicColorEnabled)
+                applyButtonIcon(chip, iconRes, palette.primaryInk)
             }
             renderedChipOffer = offer
             val wanted = if (offer != null) View.VISIBLE else View.GONE
@@ -993,7 +1237,8 @@ class FloatingOverlayManager(
             phase = runtime.phase,
             isExpanded = isExpanded,
             isDragging = isDragging,
-            actionOffered = actionOffered
+            actionOffered = actionOffered,
+            assistiveTouchDockEnabled = settings.assistiveTouchDockEnabled
         )
         applyAlpha(dim = shouldDim)
     }
@@ -1069,6 +1314,9 @@ class FloatingOverlayManager(
         expandButton = null
         actionPanel = null
         pillOfferChip = null
+        pillWakeHandChip = null
+        dockPauseButton = null
+        dockWakeHandButton = null
         renderedChipOffer = null
         layoutParams = null
         isAttached = false
@@ -1077,7 +1325,127 @@ class FloatingOverlayManager(
         isDimmed = false
         lastDotColor = null
         lastLabel = null
+        activeAssistiveDock = null
         refreshOverlayBounds()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun makeAssistiveDockButton(
+        title: String,
+        description: String,
+        fillColor: Int,
+        textColor: Int,
+        @DrawableRes iconRes: Int,
+        bottomMarginDp: Int,
+        onAction: () -> Unit
+    ): TextView {
+        val btn = TextView(context).apply {
+            text = title
+            contentDescription = description
+            setTextColor(textColor)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(56)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = solidRoundedBg(fillColor, dp(10).toFloat())
+            compoundDrawablePadding = dp(10)
+            applyButtonIcon(this, iconRes, textColor)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(bottomMarginDp)
+            }
+        }
+        bindTremorSafeTap(btn, onAction)
+        return btn
+    }
+
+    /**
+     * Attaches tremor-safe touch handling (hold-to-confirm + tap repeat guard) while preserving
+     * standard TalkBack / Switch Access click activation.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private fun bindTremorSafeTap(view: View, onAccepted: () -> Unit) {
+        var downUptimeMs = 0L
+        var movedOff = false
+        var holdCueRunnable: Runnable? = null
+
+        view.setOnClickListener {
+            val s = latestSettings
+            val now = SystemClock.uptimeMillis()
+            val result = touchGuard.evaluateTap(
+                downAtMs = now,
+                upAtMs = now,
+                movedOffTarget = false,
+                holdRequiredMs = 0L,
+                debounceMs = s.tremorTouchDebounceMs
+            )
+            if (result.accepted) {
+                onAccepted()
+            }
+        }
+
+        view.setOnTouchListener { v, event ->
+            val s = latestSettings
+            val holdMs = s.tremorTouchHoldMs
+            val debounceMs = s.tremorTouchDebounceMs
+            if (holdMs <= 0L && debounceMs <= 0L) {
+                return@setOnTouchListener false
+            }
+
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    downUptimeMs = SystemClock.uptimeMillis()
+                    movedOff = false
+                    v.alpha = 0.78f
+                    holdCueRunnable?.let { mainHandler.removeCallbacks(it) }
+                    if (holdMs > 0L) {
+                        val cue = Runnable {
+                            v.alpha = 1.0f
+                            SwipeGestureExecutor.triggerHoldReadyCue(context, latestSettings)
+                        }
+                        holdCueRunnable = cue
+                        mainHandler.postDelayed(cue, holdMs)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val pad = dp(20).toFloat()
+                    if (event.x < -pad || event.x > v.width + pad || event.y < -pad || event.y > v.height + pad) {
+                        movedOff = true
+                        v.alpha = 1.0f
+                        holdCueRunnable?.let { mainHandler.removeCallbacks(it) }
+                        holdCueRunnable = null
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    holdCueRunnable?.let { mainHandler.removeCallbacks(it) }
+                    holdCueRunnable = null
+                    v.alpha = 1.0f
+                    val result = touchGuard.evaluateTap(
+                        downAtMs = downUptimeMs,
+                        upAtMs = SystemClock.uptimeMillis(),
+                        movedOffTarget = movedOff,
+                        holdRequiredMs = holdMs,
+                        debounceMs = debounceMs
+                    )
+                    if (result.accepted) {
+                        onAccepted()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    holdCueRunnable?.let { mainHandler.removeCallbacks(it) }
+                    holdCueRunnable = null
+                    v.alpha = 1.0f
+                    true
+                }
+                else -> false
+            }
+        }
     }
 
     private fun makeMenuButton(
@@ -1094,9 +1462,9 @@ class FloatingOverlayManager(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER_VERTICAL
-            minHeight = dp(44)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            background = solidRoundedBg(fillColor, dp(8).toFloat())
+            minHeight = dp(48)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = solidRoundedBg(fillColor, dp(10).toFloat())
             compoundDrawablePadding = dp(10)
             applyButtonIcon(this, iconRes, textColor)
             layoutParams = LinearLayout.LayoutParams(
@@ -1105,7 +1473,7 @@ class FloatingOverlayManager(
             ).apply {
                 bottomMargin = dp(bottomMarginDp)
             }
-            setOnClickListener { onClick() }
+            bindTremorSafeTap(this, onClick)
         }
     }
 
@@ -1119,11 +1487,10 @@ class FloatingOverlayManager(
 
     private fun makeActionChip(
         title: String,
-        colorHex: String,
+        tintColor: Int,
         @DrawableRes iconRes: Int,
         onClick: () -> Unit
     ): TextView {
-        val tintColor = Color.parseColor(colorHex)
         val icon = ContextCompat.getDrawable(context, iconRes)?.mutate()?.apply {
             setTint(tintColor)
             setBounds(0, 0, dp(15), dp(15))
@@ -1134,8 +1501,8 @@ class FloatingOverlayManager(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
             typeface = android.graphics.Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER_VERTICAL
-            minHeight = dp(44)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            minHeight = dp(48)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(8)
             setOnClickListener { onClick() }

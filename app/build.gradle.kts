@@ -25,6 +25,10 @@ android {
         versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
     }
 
     signingConfigs {
@@ -66,6 +70,10 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        noCompress += "task"
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -90,6 +98,19 @@ dependencies {
     // On-device text recognition used as optional Android 11+ visual fallback
     // when TikTok renders ad countdown timers on video/canvas without accessibility text
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // Bundled on-device face detection for optional hands-free Head-Motion Control (100% offline)
+    implementation("com.google.mlkit:face-detection:16.1.7")
+
+    // Certified Google AI Edge MediaPipe Tasks Vision (offline GestureRecognizer + 21 3D hand landmarks)
+    implementation("com.google.mediapipe:tasks-vision:0.10.21")
+
+    // Certified AndroidX Jetpack CameraX (PreviewView + hardware RGBA_8888 ImageAnalysis)
+    val cameraXVersion = "1.4.2"
+    implementation("androidx.camera:camera-core:$cameraXVersion")
+    implementation("androidx.camera:camera-camera2:$cameraXVersion")
+    implementation("androidx.camera:camera-lifecycle:$cameraXVersion")
+    implementation("androidx.camera:camera-view:$cameraXVersion")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

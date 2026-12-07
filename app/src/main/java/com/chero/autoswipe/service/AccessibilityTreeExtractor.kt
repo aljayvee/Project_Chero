@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.chero.autoswipe.engine.CountdownParser
 import com.chero.autoswipe.engine.ScreenNodeInfo
 
 data class ExtractedTreeResult(
@@ -182,21 +183,35 @@ object AccessibilityTreeExtractor {
             val className = node.className?.toString()?.trim()?.takeIf { it.isNotEmpty() }
             val selfClickable = node.isClickable
 
+            // Player progress bars: SeekBar / ProgressBar classes, plus custom views whose ID marks
+            // them as a progress bar or scrubber (YouTube Shorts' reel_progress_bar, Reels scrubbers)
             val isSeekOrProgressClass = className != null &&
                 (className.contains("SeekBar", ignoreCase = true) ||
                     className.contains("ProgressBar", ignoreCase = true))
-            val rangeProgress: Float? = if (isSeekOrProgressClass) {
+            val isProgressCandidate = isSeekOrProgressClass || CountdownParser.isPlaybackProgressViewId(viewId)
+            val rangeProgress: Float? = if (isProgressCandidate) {
                 try {
                     val ri = node.rangeInfo
                     if (ri != null && ri.max > ri.min) {
                         ((ri.current - ri.min) / (ri.max - ri.min)).coerceIn(0f, 1f)
-                    } else null
+                    } else {
+                        // No RangeInfo: some players describe progress as "0:12 of 0:45" or "27%"
+                        val stateDesc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            node.stateDescription?.toString()
+                        } else {
+                            null
+                        }
+                        CountdownParser.parseProgressDescription(stateDesc)
+                            ?: CountdownParser.parseProgressDescription(rawDesc)
+                    }
                 } catch (_: Exception) {
                     null
                 }
             } else {
                 null
             }
+            // Shorts / Reels feed containers have no text, but their IDs tell AUTO apps to swipe
+            val isShortFeedMarker = CountdownParser.isShortFeedViewId(viewId)
 
             if (rawText != null) outTexts.add(rawText)
             if (rawDesc != null) outTexts.add(rawDesc)
@@ -235,7 +250,10 @@ object AccessibilityTreeExtractor {
             val effectiveClickable = (selfClickable || ancestorClickable) && isButtonSized
             val label = rawText ?: rawDesc ?: ""
             if (outNodes.size < MAX_NODES &&
-                (label.isNotEmpty() || (effectiveClickable && viewId != null) || validProgress != null)
+                (label.isNotEmpty() ||
+                    (effectiveClickable && viewId != null) ||
+                    validProgress != null ||
+                    isShortFeedMarker)
             ) {
                 outNodes.add(
                     ScreenNodeInfo(

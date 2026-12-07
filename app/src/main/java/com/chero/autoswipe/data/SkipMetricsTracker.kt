@@ -7,6 +7,7 @@ data class SkipMetricsState(
     val countdownCount: Int = 0,
     val instantAdCount: Int = 0,
     val skipButtonCount: Int = 0,
+    val visualTargetCount: Int = 0,
     val episodeEndCount: Int = 0,
     val fixedTimerCount: Int = 0,
     val manualOrWaveCount: Int = 0
@@ -33,6 +34,7 @@ object SkipMetricsTracker {
             SkipTriggerType.COUNTDOWN -> state.copy(dailyCounts = pruned, countdownCount = state.countdownCount + 1)
             SkipTriggerType.INSTANT_AD -> state.copy(dailyCounts = pruned, instantAdCount = state.instantAdCount + 1)
             SkipTriggerType.SKIP_BUTTON -> state.copy(dailyCounts = pruned, skipButtonCount = state.skipButtonCount + 1)
+            SkipTriggerType.VISUAL_TARGET -> state.copy(dailyCounts = pruned, visualTargetCount = state.visualTargetCount + 1)
             SkipTriggerType.EPISODE_END -> state.copy(dailyCounts = pruned, episodeEndCount = state.episodeEndCount + 1)
             SkipTriggerType.FIXED_TIMER -> state.copy(dailyCounts = pruned, fixedTimerCount = state.fixedTimerCount + 1)
             SkipTriggerType.MANUAL_OR_WAVE -> state.copy(dailyCounts = pruned, manualOrWaveCount = state.manualOrWaveCount + 1)
@@ -63,6 +65,7 @@ object SkipMetricsTracker {
             countdownCount = state.countdownCount,
             instantAdCount = state.instantAdCount,
             skipButtonCount = state.skipButtonCount,
+            visualTargetCount = state.visualTargetCount,
             episodeEndCount = state.episodeEndCount,
             fixedTimerCount = state.fixedTimerCount,
             manualOrWaveCount = state.manualOrWaveCount
@@ -74,10 +77,11 @@ object SkipMetricsTracker {
             .sortedBy { it.key }
             .joinToString(",") { "${it.key}=${it.value}" }
         return listOf(
-            "v2",
+            "v3",
             state.countdownCount.toString(),
             state.instantAdCount.toString(),
             state.skipButtonCount.toString(),
+            state.visualTargetCount.toString(),
             state.episodeEndCount.toString(),
             state.fixedTimerCount.toString(),
             state.manualOrWaveCount.toString(),
@@ -89,11 +93,16 @@ object SkipMetricsTracker {
         if (raw.isNullOrBlank()) return SkipMetricsState()
         val parts = raw.split("|")
         val version = parts.firstOrNull() ?: return SkipMetricsState()
+        val isV3 = version == "v3" && parts.size >= 9
         val isV2 = version == "v2" && parts.size >= 8
         val isV1 = version == "v1" && parts.size >= 7
-        if (!isV1 && !isV2) return SkipMetricsState()
+        if (!isV1 && !isV2 && !isV3) return SkipMetricsState()
 
-        val daysRaw = if (isV2) parts[7] else parts[6]
+        val daysRaw = when {
+            isV3 -> parts[8]
+            isV2 -> parts[7]
+            else -> parts[6]
+        }
         val dailyMap = LinkedHashMap<String, Int>()
         if (daysRaw.isNotBlank()) {
             for (token in daysRaw.split(",")) {
@@ -107,22 +116,33 @@ object SkipMetricsTracker {
                 }
             }
         }
-        return if (isV2) {
-            SkipMetricsState(
+        return when {
+            isV3 -> SkipMetricsState(
                 dailyCounts = dailyMap,
                 countdownCount = parts[1].toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 instantAdCount = parts[2].toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 skipButtonCount = parts[3].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                visualTargetCount = parts[4].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                episodeEndCount = parts[5].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                fixedTimerCount = parts[6].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                manualOrWaveCount = parts[7].toIntOrNull()?.coerceAtLeast(0) ?: 0
+            )
+            isV2 -> SkipMetricsState(
+                dailyCounts = dailyMap,
+                countdownCount = parts[1].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                instantAdCount = parts[2].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                skipButtonCount = parts[3].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                visualTargetCount = 0,
                 episodeEndCount = parts[4].toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 fixedTimerCount = parts[5].toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 manualOrWaveCount = parts[6].toIntOrNull()?.coerceAtLeast(0) ?: 0
             )
-        } else {
-            SkipMetricsState(
+            else -> SkipMetricsState(
                 dailyCounts = dailyMap,
                 countdownCount = parts[1].toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 instantAdCount = parts[2].toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 skipButtonCount = parts[3].toIntOrNull()?.coerceAtLeast(0) ?: 0,
+                visualTargetCount = 0,
                 episodeEndCount = 0,
                 fixedTimerCount = parts[4].toIntOrNull()?.coerceAtLeast(0) ?: 0,
                 manualOrWaveCount = parts[5].toIntOrNull()?.coerceAtLeast(0) ?: 0

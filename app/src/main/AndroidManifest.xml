@@ -1,7 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <uses-feature
+        android:name="android.hardware.camera.front"
+        android:required="false" />
+
+    <!--
+        Chero works fully offline. ML Kit's bundled text recognition runs on-device but its
+        diagnostics library (datatransport) merges in INTERNET to upload usage metrics to Google.
+        Removing it keeps all data on the phone; the library's uploader catches the failure.
+        ACCESS_NETWORK_STATE stays because that library reads network state without a guard.
+    -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
 
     <queries>
         <intent>

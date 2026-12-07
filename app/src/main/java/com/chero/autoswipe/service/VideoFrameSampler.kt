@@ -3,11 +3,46 @@ package com.chero.autoswipe.service
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.SystemClock
+import android.util.Log
 import android.view.Display
 import com.chero.autoswipe.engine.VideoFrameFingerprint
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Process-wide rate limiter for AccessibilityService.takeScreenshot() across VideoFrameSampler,
+ * OcrFallbackScanner, and VisualTargetScanner. Android 11-13 enforces a global 1,000ms minimum
+ * interval per service and rejects closer calls with ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT (3).
+ */
+internal object ScreenshotRateGate {
+    private const val MIN_GLOBAL_GAP_MS = 1_150L
+    private const val RATE_LIMIT_BACKOFF_MS = 1_500L
+
+    private val nextAllowedElapsedMs = AtomicLong(0L)
+
+    fun tryAcquire(minGapMs: Long = MIN_GLOBAL_GAP_MS): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        while (true) {
+            val allowedAt = nextAllowedElapsedMs.get()
+            if (now < allowedAt) return false
+            if (nextAllowedElapsedMs.compareAndSet(allowedAt, now + minGapMs)) {
+                return true
+            }
+        }
+    }
+
+    fun onRateLimitHit() {
+        val target = SystemClock.elapsedRealtime() + RATE_LIMIT_BACKOFF_MS
+        while (true) {
+            val cur = nextAllowedElapsedMs.get()
+            if (cur >= target) return
+            if (nextAllowedElapsedMs.compareAndSet(cur, target)) return
+        }
+    }
+}
 
 /**
  * Lightweight Android 11+ video frame sampler for episode-end visual backup.
@@ -21,6 +56,8 @@ class VideoFrameSampler {
     companion object {
         private const val STANDARD_INTERVAL_MS = 1_800L
         private const val BUDGET_INTERVAL_MS = 2_200L
+        // Stays safely above Android 11-13's 1,000ms system takeScreenshot() throttle
+        private const val SHORT_FORM_INTERVAL_MS = 1_100L
 
         // Central video crop region (avoids HUD bars, captions, clock, and side icons)
         private const val CROP_LEFT_FRAC = 0.16f
@@ -67,27 +104,36 @@ class VideoFrameSampler {
     fun requestSample(
         service: AccessibilityService,
         profile: DeviceMemoryProfile = DeviceMemoryProfile.BUDGET_4GB,
+        fastShortForm: Boolean = false,
         onResult: (VideoFrameFingerprint) -> Unit,
         onSkippedOrFailed: () -> Unit = {}
-    ) {
+    ): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || isClosed) {
             onSkippedOrFailed()
-            return
+            return false
         }
 
         val now = System.currentTimeMillis()
         if (now < lowMemoryCooldownUntilMs) {
             onSkippedOrFailed()
-            return
+            return false
         }
-        val minInterval = if (profile.isBudgetRamDevice) BUDGET_INTERVAL_MS else STANDARD_INTERVAL_MS
+        val minInterval = when {
+            fastShortForm -> SHORT_FORM_INTERVAL_MS
+            profile.isBudgetRamDevice -> BUDGET_INTERVAL_MS
+            else -> STANDARD_INTERVAL_MS
+        }
         if (now - lastSampleTimeMs < minInterval) {
             onSkippedOrFailed()
-            return
+            return false
+        }
+        if (!ScreenshotRateGate.tryAcquire()) {
+            onSkippedOrFailed()
+            return false
         }
         if (!inFlight.compareAndSet(false, true)) {
             onSkippedOrFailed()
-            return
+            return false
         }
         lastSampleTimeMs = now
 
@@ -181,14 +227,20 @@ class VideoFrameSampler {
                     }
 
                     override fun onFailure(errorCode: Int) {
+                        if (errorCode == AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
+                            ScreenshotRateGate.onRateLimitHit()
+                        }
+                        Log.d("Chero", "VisualFrame takeScreenshot failed: errorCode=$errorCode")
                         inFlight.set(false)
                         onSkippedOrFailed()
                     }
                 }
             )
+            return true
         } catch (_: Throwable) {
             inFlight.set(false)
             onSkippedOrFailed()
+            return false
         }
     }
 

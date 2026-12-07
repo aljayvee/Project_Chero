@@ -1,5 +1,6 @@
 package com.chero.autoswipe.ui
 
+import android.provider.Settings
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -30,10 +31,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -51,19 +57,50 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.chero.autoswipe.R
-import com.chero.autoswipe.ui.theme.CheroBg
-import com.chero.autoswipe.ui.theme.CheroInkMuted
-import com.chero.autoswipe.ui.theme.CheroInkPrimary
-import com.chero.autoswipe.ui.theme.CheroInkSecondary
-import com.chero.autoswipe.ui.theme.CheroOutline
-import com.chero.autoswipe.ui.theme.CheroOutlineStrong
-import com.chero.autoswipe.ui.theme.CheroSurface
-import com.chero.autoswipe.ui.theme.StatusActive
 import com.chero.autoswipe.ui.theme.TabularNumberMedium
+import com.chero.autoswipe.ui.theme.cheroSemanticColors
 
 val ControlCornerShape = RoundedCornerShape(10.dp)
 val ContainerCornerShape = RoundedCornerShape(12.dp)
 val ChipCornerShape = RoundedCornerShape(6.dp)
+val SheetCornerShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)
+
+@Composable
+fun rememberReducedMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        try {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        } catch (_: Throwable) {
+            false
+        }
+    }
+}
+
+@Composable
+fun CheroSnackbarHost(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier
+) {
+    val scheme = MaterialTheme.colorScheme
+    SnackbarHost(
+        hostState = hostState,
+        modifier = modifier
+    ) { data ->
+        Snackbar(
+            snackbarData = data,
+            shape = ControlCornerShape,
+            containerColor = scheme.inverseSurface,
+            contentColor = scheme.inverseOnSurface,
+            actionColor = scheme.inversePrimary,
+            dismissActionContentColor = scheme.inverseOnSurface
+        )
+    }
+}
 
 @Composable
 fun CheroPrimaryButton(
@@ -74,6 +111,7 @@ fun CheroPrimaryButton(
     @DrawableRes trailingIconRes: Int? = null,
     enabled: Boolean = true
 ) {
+    val scheme = MaterialTheme.colorScheme
     Button(
         onClick = onClick,
         enabled = enabled,
@@ -84,10 +122,10 @@ fun CheroPrimaryButton(
             disabledElevation = 0.dp
         ),
         colors = ButtonDefaults.buttonColors(
-            containerColor = CheroInkPrimary,
-            contentColor = CheroBg,
-            disabledContainerColor = CheroOutline,
-            disabledContentColor = CheroInkMuted
+            containerColor = scheme.primary,
+            contentColor = scheme.onPrimary,
+            disabledContainerColor = scheme.surfaceContainerHigh,
+            disabledContentColor = scheme.onSurfaceVariant.copy(alpha = 0.65f)
         ),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         modifier = modifier.heightIn(min = 48.dp)
@@ -125,15 +163,16 @@ fun CheroSecondaryButton(
     @DrawableRes leadingIconRes: Int? = null,
     enabled: Boolean = true
 ) {
+    val scheme = MaterialTheme.colorScheme
     OutlinedButton(
         onClick = onClick,
         enabled = enabled,
         shape = ControlCornerShape,
-        border = BorderStroke(1.dp, if (enabled) CheroOutlineStrong else CheroOutline),
+        border = BorderStroke(1.dp, if (enabled) scheme.outline else scheme.outlineVariant),
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = CheroBg,
-            contentColor = CheroInkPrimary,
-            disabledContentColor = CheroInkMuted
+            containerColor = scheme.surface,
+            contentColor = scheme.onSurface,
+            disabledContentColor = scheme.onSurfaceVariant.copy(alpha = 0.65f)
         ),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         modifier = modifier.heightIn(min = 48.dp)
@@ -173,7 +212,7 @@ fun CheroSectionHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = CheroInkPrimary
+            color = MaterialTheme.colorScheme.onSurface
         )
         trailing?.invoke()
     }
@@ -187,7 +226,7 @@ fun CheroTonalGroup(
 ) {
     Surface(
         shape = ContainerCornerShape,
-        color = CheroSurface,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = modifier.fillMaxWidth()
@@ -202,14 +241,98 @@ fun CheroTonalGroup(
 }
 
 @Composable
+fun CheroCategoryRow(
+    @DrawableRes iconRes: Int,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingBadge: String? = null
+) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .defaultMinSize(minHeight = 64.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 10.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(scheme.surfaceContainerHigh)
+        ) {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                tint = scheme.onSurface,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+        Spacer(modifier = Modifier.width(14.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = scheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = scheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (!trailingBadge.isNullOrBlank()) {
+            Surface(
+                shape = ChipCornerShape,
+                color = scheme.secondaryContainer,
+                modifier = Modifier.padding(end = 8.dp)
+            ) {
+                Text(
+                    text = trailingBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onSecondaryContainer,
+                    maxLines = 1,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+        }
+        Icon(
+            painter = painterResource(R.drawable.ic_lucide_arrow_right),
+            contentDescription = "Open $title",
+            tint = scheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+@Composable
 fun CheroSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    inlineActionLabel: String? = null,
+    onInlineAction: (() -> Unit)? = null
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val mutedColor = scheme.onSurfaceVariant.copy(alpha = 0.65f)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -226,35 +349,51 @@ fun CheroSwitchRow(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 14.dp)
+                .padding(end = 12.dp)
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = if (enabled) CheroInkPrimary else CheroInkMuted
+                color = if (enabled) scheme.onSurface else mutedColor
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (enabled) CheroInkSecondary else CheroInkMuted
+                color = if (enabled) scheme.onSurfaceVariant else mutedColor
             )
+        }
+        if (inlineActionLabel != null && onInlineAction != null) {
+            TextButton(
+                onClick = onInlineAction,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .padding(end = 4.dp)
+            ) {
+                Text(
+                    text = inlineActionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.primary
+                )
+            }
         }
         Switch(
             checked = checked,
             enabled = enabled,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = CheroBg,
-                checkedTrackColor = CheroInkPrimary,
-                checkedBorderColor = CheroInkPrimary,
-                uncheckedThumbColor = CheroBg,
-                uncheckedTrackColor = Color(0xFFD5D9E0),
-                uncheckedBorderColor = Color(0xFFD5D9E0),
-                disabledCheckedThumbColor = CheroBg,
-                disabledCheckedTrackColor = CheroOutlineStrong,
-                disabledUncheckedThumbColor = CheroBg,
-                disabledUncheckedTrackColor = CheroOutline
+                checkedThumbColor = scheme.onPrimary,
+                checkedTrackColor = scheme.primary,
+                checkedBorderColor = scheme.primary,
+                uncheckedThumbColor = scheme.outline,
+                uncheckedTrackColor = scheme.surfaceContainerHighest,
+                uncheckedBorderColor = scheme.outline,
+                disabledCheckedThumbColor = scheme.surface,
+                disabledCheckedTrackColor = scheme.outlineVariant,
+                disabledUncheckedThumbColor = scheme.surface,
+                disabledUncheckedTrackColor = scheme.surfaceContainerHigh
             )
         )
     }
@@ -267,11 +406,12 @@ fun CheroSegmentedControl(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(ControlCornerShape)
-            .background(CheroSurface)
+            .background(scheme.surfaceContainerLow)
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -281,24 +421,24 @@ fun CheroSegmentedControl(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (selected) CheroBg else Color.Transparent)
+                    .background(if (selected) scheme.surface else Color.Transparent)
                     .then(
                         if (selected) {
-                            Modifier.border(1.dp, CheroOutline, RoundedCornerShape(8.dp))
+                            Modifier.border(1.dp, scheme.outlineVariant, RoundedCornerShape(8.dp))
                         } else {
                             Modifier
                         }
                     )
                     .clickable(role = Role.Tab) { onSelect(index) }
-                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (selected) CheroInkPrimary else CheroInkSecondary,
+                    color = if (selected) scheme.onSurface else scheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -320,6 +460,7 @@ fun CheroSlimScrubberRow(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     val clamped = value.coerceIn(range.start, range.endInclusive)
     val fraction = if (range.endInclusive > range.start) {
         ((clamped - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
@@ -341,20 +482,20 @@ fun CheroSlimScrubberRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = CheroInkPrimary
+                    color = scheme.onSurface
                 )
                 if (subtitle != null) {
                     Text(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
-                        color = CheroInkSecondary
+                        color = scheme.onSurfaceVariant
                     )
                 }
             }
             Text(
                 text = valueText,
                 style = TabularNumberMedium,
-                color = CheroInkPrimary
+                color = scheme.primary
             )
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -365,10 +506,10 @@ fun CheroSlimScrubberRow(
             thumb = {
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(22.dp)
                         .clip(CircleShape)
-                        .background(CheroInkPrimary)
-                        .border(2.5.dp, CheroBg, CircleShape)
+                        .background(scheme.primary)
+                        .border(2.5.dp, scheme.surface, CircleShape)
                 )
             },
             track = {
@@ -378,14 +519,14 @@ fun CheroSlimScrubberRow(
                         .fillMaxWidth()
                         .height(4.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFD5D9E0))
+                        .background(scheme.surfaceContainerHighest)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth(fraction)
                             .height(4.dp)
                             .clip(CircleShape)
-                            .background(CheroInkPrimary)
+                            .background(scheme.primary)
                     )
                 }
             },
@@ -398,12 +539,12 @@ fun CheroSlimScrubberRow(
             Text(
                 text = minLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = CheroInkMuted
+                color = scheme.onSurfaceVariant
             )
             Text(
                 text = maxLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = CheroInkMuted
+                color = scheme.onSurfaceVariant
             )
         }
     }
@@ -420,6 +561,7 @@ fun CheroStepperRow(
     onIncrement: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -436,13 +578,13 @@ fun CheroStepperRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = CheroInkPrimary
+                color = scheme.onSurface
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = CheroInkSecondary
+                color = scheme.onSurfaceVariant
             )
         }
         Row(
@@ -458,7 +600,7 @@ fun CheroStepperRow(
             Text(
                 text = valueText,
                 style = TabularNumberMedium,
-                color = CheroInkPrimary,
+                color = scheme.onSurface,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.defaultMinSize(minWidth = 44.dp)
             )
@@ -479,19 +621,20 @@ private fun StepperIconButton(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(8.dp),
-        color = if (enabled) CheroBg else Color(0xFFECEEF2),
-        border = BorderStroke(1.dp, if (enabled) CheroOutlineStrong else CheroOutline),
-        modifier = Modifier.size(40.dp)
+        color = if (enabled) scheme.surface else scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, if (enabled) scheme.outline else scheme.outlineVariant),
+        modifier = Modifier.size(44.dp)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(
                 painter = painterResource(iconRes),
                 contentDescription = contentDescription,
-                tint = if (enabled) CheroInkPrimary else CheroInkMuted,
+                tint = if (enabled) scheme.onSurface else scheme.onSurfaceVariant.copy(alpha = 0.55f),
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -508,6 +651,7 @@ fun <T> CheroPresetOptionRow(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -522,19 +666,19 @@ fun <T> CheroPresetOptionRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
-                    color = CheroInkPrimary
+                    color = scheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    color = CheroInkSecondary
+                    color = scheme.onSurfaceVariant
                 )
             }
             Text(
                 text = valueText,
                 style = TabularNumberMedium,
-                color = CheroInkPrimary
+                color = scheme.primary
             )
         }
         Spacer(modifier = Modifier.height(10.dp))
@@ -547,21 +691,21 @@ fun <T> CheroPresetOptionRow(
                 Surface(
                     onClick = { onSelect(value) },
                     shape = RoundedCornerShape(8.dp),
-                    color = if (selected) CheroInkPrimary else CheroBg,
-                    border = if (selected) null else BorderStroke(1.dp, CheroOutlineStrong),
+                    color = if (selected) scheme.primary else scheme.surface,
+                    border = if (selected) null else BorderStroke(1.dp, scheme.outline),
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 44.dp)
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 9.dp)
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp)
                     ) {
                         Text(
                             text = label,
                             style = TabularNumberMedium,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) CheroBg else CheroInkPrimary,
+                            color = if (selected) scheme.onPrimary else scheme.onSurface,
                             maxLines = 1
                         )
                     }
@@ -586,6 +730,7 @@ fun CheroFeelSelectorRow(
     onSelect: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     val activeOption = options.minByOrNull { kotlin.math.abs(it.durationMs - selectedDurationMs) }
     Column(
         modifier = modifier
@@ -595,13 +740,13 @@ fun CheroFeelSelectorRow(
         Text(
             text = title,
             style = MaterialTheme.typography.titleSmall,
-            color = CheroInkPrimary
+            color = scheme.onSurface
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodySmall,
-            color = CheroInkSecondary
+            color = scheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(10.dp))
         Row(
@@ -613,8 +758,8 @@ fun CheroFeelSelectorRow(
                 Surface(
                     onClick = { onSelect(option.durationMs) },
                     shape = RoundedCornerShape(8.dp),
-                    color = if (selected) CheroInkPrimary else CheroBg,
-                    border = if (selected) null else BorderStroke(1.dp, CheroOutlineStrong),
+                    color = if (selected) scheme.primary else scheme.surface,
+                    border = if (selected) null else BorderStroke(1.dp, scheme.outline),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 52.dp)
@@ -628,14 +773,14 @@ fun CheroFeelSelectorRow(
                             text = option.title,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) CheroBg else CheroInkPrimary,
+                            color = if (selected) scheme.onPrimary else scheme.onSurface,
                             maxLines = 1
                         )
                         Spacer(modifier = Modifier.height(1.dp))
                         Text(
                             text = option.detail,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) Color(0xFFD1D5DB) else CheroInkSecondary,
+                            color = if (selected) scheme.onPrimary.copy(alpha = 0.82f) else scheme.onSurfaceVariant,
                             maxLines = 1
                         )
                     }
@@ -652,23 +797,25 @@ fun CheroActionTagButton(
     modifier: Modifier = Modifier,
     applied: Boolean = false
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = MaterialTheme.cheroSemanticColors
     Surface(
         onClick = onClick,
         shape = ChipCornerShape,
-        color = if (applied) StatusActive else CheroBg,
-        border = if (applied) null else BorderStroke(1.dp, CheroOutlineStrong),
-        modifier = modifier.heightIn(min = 40.dp)
+        color = if (applied) semantic.active else scheme.surface,
+        border = if (applied) null else BorderStroke(1.dp, scheme.outline),
+        modifier = modifier.heightIn(min = 44.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
             if (applied) {
                 Icon(
                     painter = painterResource(R.drawable.ic_lucide_check),
                     contentDescription = "Applied",
-                    tint = CheroBg,
+                    tint = scheme.onPrimary,
                     modifier = Modifier.size(14.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
@@ -677,7 +824,7 @@ fun CheroActionTagButton(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = if (applied) CheroBg else CheroInkPrimary,
+                color = if (applied) scheme.onPrimary else scheme.onSurface,
                 maxLines = 1
             )
         }
@@ -691,6 +838,7 @@ fun CheroActionRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -708,19 +856,19 @@ fun CheroActionRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = CheroInkPrimary
+                color = scheme.onSurface
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = CheroInkSecondary
+                color = scheme.onSurfaceVariant
             )
         }
         Icon(
             painter = painterResource(R.drawable.ic_lucide_arrow_right),
             contentDescription = "Open $title",
-            tint = CheroInkSecondary,
+            tint = scheme.onSurfaceVariant,
             modifier = Modifier.size(18.dp)
         )
     }
@@ -741,20 +889,26 @@ fun <T> CheroDropdownField(
     highlightApplied: Boolean = false,
     showSelectedSubtitle: Boolean = false
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = MaterialTheme.cheroSemanticColors
     var expanded by remember { mutableStateOf(false) }
     val selectedOption = options.firstOrNull { it.value == selectedValue } ?: options.firstOrNull()
 
-    val containerColor = if (highlightApplied) StatusActive else CheroBg
-    val primaryTextColor = if (highlightApplied) CheroBg else CheroInkPrimary
-    val secondaryTextColor = if (highlightApplied) Color(0xFFE6F4EA) else CheroInkSecondary
-    val iconColor = if (highlightApplied) CheroBg else CheroInkSecondary
+    val containerColor = if (highlightApplied) scheme.primaryContainer else scheme.surface
+    val primaryTextColor = if (highlightApplied) scheme.onPrimaryContainer else scheme.onSurface
+    val secondaryTextColor = if (highlightApplied) {
+        scheme.onPrimaryContainer.copy(alpha = 0.82f)
+    } else {
+        scheme.onSurfaceVariant
+    }
+    val iconColor = if (highlightApplied) scheme.onPrimaryContainer else scheme.onSurfaceVariant
 
     Box(modifier = modifier.fillMaxWidth()) {
         Surface(
             onClick = { expanded = true },
             shape = ControlCornerShape,
             color = containerColor,
-            border = if (highlightApplied) null else BorderStroke(1.dp, CheroOutlineStrong),
+            border = if (highlightApplied) null else BorderStroke(1.dp, scheme.outline),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -816,9 +970,9 @@ fun <T> CheroDropdownField(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = CheroBg,
+            containerColor = scheme.surfaceContainerHigh,
             shape = ControlCornerShape,
-            border = BorderStroke(1.dp, CheroOutline),
+            border = BorderStroke(1.dp, scheme.outlineVariant),
             shadowElevation = 2.dp
         ) {
             options.forEach { option ->
@@ -830,14 +984,14 @@ fun <T> CheroDropdownField(
                                 text = option.label,
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = CheroInkPrimary
+                                color = scheme.onSurface
                             )
                             if (!option.subtitle.isNullOrBlank()) {
                                 Spacer(modifier = Modifier.height(1.dp))
                                 Text(
                                     text = option.subtitle,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = CheroInkSecondary
+                                    color = scheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -847,7 +1001,7 @@ fun <T> CheroDropdownField(
                             Icon(
                                 painter = painterResource(R.drawable.ic_lucide_check),
                                 contentDescription = "Selected",
-                                tint = StatusActive,
+                                tint = semantic.active,
                                 modifier = Modifier.size(16.dp)
                             )
                         }

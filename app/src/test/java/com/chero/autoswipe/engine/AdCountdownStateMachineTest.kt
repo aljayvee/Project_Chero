@@ -492,7 +492,8 @@ class AdCountdownStateMachineTest {
     @Test
     fun `ADS_AND_EPISODES mode advances finished episode and tags EPISODE_END`() {
         val sm = AdCountdownStateMachine()
-        val epSettings = settings.copy(detectionMode = DetectionMode.ADS_AND_EPISODES)
+        // Auto-scroll watch off: the plain settle delay applies (see AutoScrollDetectionTest for the watch)
+        val epSettings = settings.copy(detectionMode = DetectionMode.ADS_AND_EPISODES, episodeAutoScrollWatch = false)
 
         val seek1 = ScreenNodeInfo(text = "", className = "android.widget.SeekBar", progressFraction = 0.15f, width = 900, height = 20)
         val seek2 = ScreenNodeInfo(text = "", className = "android.widget.SeekBar", progressFraction = 0.55f, width = 900, height = 20)
@@ -590,5 +591,114 @@ class AdCountdownStateMachineTest {
             epSettings
         )
         assertEquals(EnginePhase.WATCHING, d.phase)
+    }
+
+    @Test
+    fun `visualTargetMatch taps exact coordinates, tags VISUAL_TARGET, and obeys guards and Tap-Only`() {
+        val sm = AdCountdownStateMachine()
+        val dummyTpl = ByteArray(24 * 24) { 100 }
+        val tapRule = VisualTargetRule(
+            id = "vis_x_1",
+            label = "Top-right X",
+            packageName = tiktokPkg,
+            action = VisualTargetAction.TAP_TARGET,
+            centerXFrac = 0.90f,
+            centerYFrac = 0.08f,
+            boxWidthFrac = 0.10f,
+            boxHeightFrac = 0.05f,
+            lumaTemplate = dummyTpl,
+            edgeTemplate = dummyTpl
+        )
+        val match = VisualMatchResult(tapRule, matchedXFrac = 0.90f, matchedYFrac = 0.08f, score = 0.91f)
+
+        // Blocked while keyboard is open
+        val held = sm.onObservation(
+            ScreenObservation(
+                timestampMs = 1_000L,
+                packageName = tiktokPkg,
+                texts = emptyList(),
+                source = "VisualTarget",
+                isKeyboardVisible = true,
+                visualTargetMatch = match,
+                screenWidthPx = 1000,
+                screenHeightPx = 2000
+            ),
+            settings
+        )
+        assertEquals(EnginePhase.USER_INTERACTING, held.phase)
+        assertEquals(EngineAction.NONE, held.action)
+
+        // When clear -> settles 220ms -> taps (900, 160) with VISUAL_TARGET
+        val settling = sm.onObservation(
+            ScreenObservation(
+                timestampMs = 2_000L,
+                packageName = tiktokPkg,
+                texts = emptyList(),
+                source = "VisualTarget",
+                visualTargetMatch = match,
+                screenWidthPx = 1000,
+                screenHeightPx = 2000
+            ),
+            settings
+        )
+        assertEquals(EnginePhase.SETTLING, settling.phase)
+
+        val tapped = sm.onObservation(
+            ScreenObservation(
+                timestampMs = 2_300L,
+                packageName = tiktokPkg,
+                texts = emptyList(),
+                source = "Accessibility",
+                screenWidthPx = 1000,
+                screenHeightPx = 2000
+            ),
+            settings
+        )
+        assertEquals(EngineAction.TAP_TARGET, tapped.action)
+        assertEquals(SkipTriggerType.VISUAL_TARGET, tapped.triggerType)
+        assertEquals("vis_x_1", tapped.matchedVisualTargetId)
+        assertEquals(900, tapped.tapTarget?.centerX)
+        assertEquals(160, tapped.tapTarget?.centerY)
+    }
+
+    @Test
+    fun `manual hand wave resets active ad countdown and prevents duplicate auto-swipe`() {
+        val sm = AdCountdownStateMachine()
+        val settings = CheroSettings(
+            monitoringEnabled = true,
+            postCountdownDelayMs = 200L,
+            swipeCooldownMs = 3000L
+        )
+
+        // Start a 3s -> 1s ad countdown
+        val d1 = sm.onObservation(
+            ScreenObservation(1_000L, tiktokPkg, listOf("Sponsored", "3s"), "Accessibility"),
+            settings
+        )
+        assertEquals(EnginePhase.COUNTDOWN_ACTIVE, d1.phase)
+        val d2 = sm.onObservation(
+            ScreenObservation(2_000L, tiktokPkg, listOf("Sponsored", "1s"), "Accessibility"),
+            settings
+        )
+        assertEquals(EnginePhase.COUNTDOWN_ACTIVE, d2.phase)
+
+        // User waves hand manually before timer finishes
+        sm.onManualWaveSwipe(nowMs = 2_400L, cooldownMs = 1_500L)
+
+        // Timer disappears on next observation (new video) -> must stay in cooldown, NOT swipe again
+        val afterWave = sm.onObservation(
+            ScreenObservation(2_700L, tiktokPkg, listOf("For You"), "Accessibility"),
+            settings
+        )
+        assertEquals(EnginePhase.COOLDOWN, afterWave.phase)
+        assertEquals(EngineAction.NONE, afterWave.action)
+
+        // Once brief cooldown passes, resumes watching cleanly
+        val watching = sm.onObservation(
+            ScreenObservation(4_000L, tiktokPkg, listOf("For You"), "Accessibility"),
+            settings
+        )
+        assertEquals(EnginePhase.WATCHING, watching.phase)
+        assertEquals(EngineAction.NONE, watching.action)
     }
 }

@@ -50,14 +50,8 @@ import com.chero.autoswipe.R
 import com.chero.autoswipe.data.CheroRepository
 import com.chero.autoswipe.data.CheroSettings
 import com.chero.autoswipe.service.CheroAccessibilityService
-import com.chero.autoswipe.ui.theme.CheroBg
-import com.chero.autoswipe.ui.theme.CheroInkMuted
-import com.chero.autoswipe.ui.theme.CheroInkPrimary
-import com.chero.autoswipe.ui.theme.CheroInkSecondary
-import com.chero.autoswipe.ui.theme.CheroOutline
-import com.chero.autoswipe.ui.theme.CheroOutlineStrong
-import com.chero.autoswipe.ui.theme.CheroSurface
 import com.chero.autoswipe.ui.theme.TabularNumberMedium
+import com.chero.autoswipe.ui.theme.cheroSemanticColors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -74,6 +68,8 @@ fun SwipeCalibrationSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val semantic = MaterialTheme.cheroSemanticColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var startY by remember(settings.swipeStartYFraction) { mutableFloatStateOf(settings.swipeStartYFraction) }
@@ -87,10 +83,10 @@ fun SwipeCalibrationSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        containerColor = CheroBg,
-        contentColor = CheroInkPrimary,
-        scrimColor = Color(0x8014161A),
+        shape = SheetCornerShape,
+        containerColor = scheme.surface,
+        contentColor = scheme.onSurface,
+        scrimColor = semantic.scrim,
         tonalElevation = 0.dp,
         dragHandle = null
     ) {
@@ -110,26 +106,26 @@ fun SwipeCalibrationSheet(
                     Text(
                         text = "Swipe path",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = CheroInkPrimary
+                        color = scheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Drag the Start and End points to avoid bottom captions or tall screens.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CheroInkSecondary
+                        color = scheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(
                         painter = painterResource(R.drawable.ic_lucide_x),
                         contentDescription = "Close",
-                        tint = CheroInkSecondary,
+                        tint = scheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CheroOutline)
+            HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -137,14 +133,16 @@ fun SwipeCalibrationSheet(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 18.dp)
             ) {
-                // Monochrome interactive phone-screen diagram
+                val outlineColor = scheme.outline
+                val primaryColor = scheme.primary
+                val surfaceColor = scheme.surface
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .width(204.dp)
                         .height(312.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .background(CheroSurface)
+                        .background(scheme.surfaceContainerLow)
                         .pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = { offset ->
@@ -190,7 +188,7 @@ fun SwipeCalibrationSheet(
 
                         // Outer phone bezel hairline
                         drawRoundRect(
-                            color = CheroOutlineStrong,
+                            color = outlineColor,
                             topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
                             size = Size(w - 4.dp.toPx(), h - 4.dp.toPx()),
                             cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
@@ -200,14 +198,14 @@ fun SwipeCalibrationSheet(
                         // Subtle safe-zone dashed guides (top 12% status bar, bottom 88% nav/captions)
                         val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
                         drawLine(
-                            color = CheroOutlineStrong,
+                            color = outlineColor,
                             start = Offset(14.dp.toPx(), h * 0.12f),
                             end = Offset(w - 14.dp.toPx(), h * 0.12f),
                             strokeWidth = 1.dp.toPx(),
                             pathEffect = dash
                         )
                         drawLine(
-                            color = CheroOutlineStrong,
+                            color = outlineColor,
                             start = Offset(14.dp.toPx(), h * 0.88f),
                             end = Offset(w - 14.dp.toPx(), h * 0.88f),
                             strokeWidth = 1.dp.toPx(),
@@ -219,7 +217,7 @@ fun SwipeCalibrationSheet(
 
                         // Vertical swipe trajectory line
                         drawLine(
-                            color = CheroInkPrimary,
+                            color = primaryColor,
                             start = startPos,
                             end = endPos,
                             strokeWidth = 2.5.dp.toPx(),
@@ -230,14 +228,14 @@ fun SwipeCalibrationSheet(
                         val arrowY = endPos.y + 18.dp.toPx()
                         if (arrowY < startPos.y - 16.dp.toPx()) {
                             drawLine(
-                                color = CheroInkPrimary,
+                                color = primaryColor,
                                 start = Offset(centerX - 7.dp.toPx(), arrowY + 7.dp.toPx()),
                                 end = Offset(centerX, arrowY),
                                 strokeWidth = 2.dp.toPx(),
                                 cap = StrokeCap.Round
                             )
                             drawLine(
-                                color = CheroInkPrimary,
+                                color = primaryColor,
                                 start = Offset(centerX + 7.dp.toPx(), arrowY + 7.dp.toPx()),
                                 end = Offset(centerX, arrowY),
                                 strokeWidth = 2.dp.toPx(),
@@ -245,20 +243,20 @@ fun SwipeCalibrationSheet(
                             )
                         }
 
-                        // End handle (hollow ring with crisp dark stroke)
+                        // End handle (hollow ring with crisp stroke)
                         val endRadius = if (activeHandle == DragHandle.END) 11.dp.toPx() else 9.dp.toPx()
-                        drawCircle(color = CheroBg, radius = endRadius, center = endPos)
+                        drawCircle(color = surfaceColor, radius = endRadius, center = endPos)
                         drawCircle(
-                            color = CheroInkPrimary,
+                            color = primaryColor,
                             radius = endRadius,
                             center = endPos,
                             style = Stroke(width = 2.5.dp.toPx())
                         )
 
-                        // Start handle (solid primary ink circle)
+                        // Start handle (solid primary circle)
                         val startRadius = if (activeHandle == DragHandle.START) 11.dp.toPx() else 9.dp.toPx()
-                        drawCircle(color = CheroInkPrimary, radius = startRadius, center = startPos)
-                        drawCircle(color = CheroBg, radius = 3.dp.toPx(), center = startPos)
+                        drawCircle(color = primaryColor, radius = startRadius, center = startPos)
+                        drawCircle(color = surfaceColor, radius = 3.dp.toPx(), center = startPos)
                     }
                 }
 
@@ -274,20 +272,20 @@ fun SwipeCalibrationSheet(
                         modifier = Modifier
                             .width(1.dp)
                             .height(28.dp)
-                            .background(CheroOutline)
+                            .background(scheme.outlineVariant)
                     )
                     CalibrationStat("End", "${endPct}%", Modifier.weight(1f))
                     Box(
                         modifier = Modifier
                             .width(1.dp)
                             .height(28.dp)
-                            .background(CheroOutline)
+                            .background(scheme.outlineVariant)
                     )
                     CalibrationStat("Travel", "${travelPct}%", Modifier.weight(1f))
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CheroOutline)
+            HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -340,14 +338,14 @@ private fun CalibrationStat(
         Text(
             text = value,
             style = TabularNumberMedium,
-            color = CheroInkPrimary,
+            color = MaterialTheme.colorScheme.onSurface,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = CheroInkMuted,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
     }

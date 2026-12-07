@@ -1,6 +1,5 @@
 package com.chero.autoswipe.ui
 
-import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,7 +11,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,8 +28,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,28 +37,26 @@ import com.chero.autoswipe.data.CheroRepository
 import com.chero.autoswipe.data.RegionalRulePacks
 import com.chero.autoswipe.data.RuleImportMode
 import com.chero.autoswipe.data.RulePackPayload
-import com.chero.autoswipe.ui.theme.CheroBg
-import com.chero.autoswipe.ui.theme.CheroInkPrimary
-import com.chero.autoswipe.ui.theme.CheroInkSecondary
-import com.chero.autoswipe.ui.theme.CheroOutline
-import com.chero.autoswipe.ui.theme.CheroSurfaceHigh
 import com.chero.autoswipe.ui.theme.TabularNumberMedium
+import com.chero.autoswipe.ui.theme.cheroSemanticColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun RegionalPresetsSheet(
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onPackMerged: (String) -> Unit = {}
 ) {
-    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val semantic = MaterialTheme.cheroSemanticColors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        containerColor = CheroBg,
-        contentColor = CheroInkPrimary,
-        scrimColor = Color(0x8014161A),
+        shape = SheetCornerShape,
+        containerColor = scheme.surface,
+        contentColor = scheme.onSurface,
+        scrimColor = semantic.scrim,
         tonalElevation = 0.dp,
         dragHandle = null
     ) {
@@ -83,26 +77,26 @@ fun RegionalPresetsSheet(
                     Text(
                         text = "Language presets",
                         style = MaterialTheme.typography.headlineMedium,
-                        color = CheroInkPrimary
+                        color = scheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
                         text = "Merge regional ad words into your rules without deleting your own words.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = CheroInkSecondary
+                        color = scheme.onSurfaceVariant
                     )
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(
                         painter = painterResource(R.drawable.ic_lucide_x),
                         contentDescription = "Close",
-                        tint = CheroInkSecondary,
+                        tint = scheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp)
                     )
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CheroOutline)
+            HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
 
             LazyColumn(
                 contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
@@ -121,25 +115,25 @@ fun RegionalPresetsSheet(
                                     text = pack.name,
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = CheroInkPrimary
+                                    color = scheme.onSurface
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = pack.samplePreview,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = CheroInkSecondary,
+                                    color = scheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Surface(
                                 shape = ChipCornerShape,
-                                color = CheroSurfaceHigh
+                                color = scheme.surfaceContainerHigh
                             ) {
                                 Text(
                                     text = "${pack.totalWordCount}",
                                     style = TabularNumberMedium,
-                                    color = CheroInkPrimary,
+                                    color = scheme.onSurface,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
@@ -155,7 +149,7 @@ fun RegionalPresetsSheet(
                                 } else {
                                     "All ${pack.name} words are already in your rules"
                                 }
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                onPackMerged(msg)
                             },
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -163,7 +157,7 @@ fun RegionalPresetsSheet(
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CheroOutline)
+            HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
 
             CheroPrimaryButton(
                 text = "Done",
@@ -182,15 +176,16 @@ fun RuleImportModeDialog(
     onDismiss: () -> Unit,
     onSelectMode: (RuleImportMode) -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(16.dp),
-        containerColor = CheroBg,
+        containerColor = scheme.surfaceContainerHigh,
         title = {
             Text(
                 text = "Import ${payload.totalWords} saved words?",
                 style = MaterialTheme.typography.titleMedium,
-                color = CheroInkPrimary
+                color = scheme.onSurface
             )
         },
         text = {
@@ -198,13 +193,13 @@ fun RuleImportModeDialog(
                 Text(
                     text = "Choose how to apply this backup file to your current rules:",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = CheroInkSecondary
+                    color = scheme.onSurfaceVariant
                 )
                 Text(
                     text = "Skip buttons: ${payload.skipButtonKeywords.size} · Instant ads: ${payload.instantAdBadges.size} · Ad done: ${payload.readyKeywords.size} · Ad words: ${payload.adKeywords.size} · Never skip: ${payload.neverSkipKeywords.size}" +
                         (payload.appRuleProfiles?.takeIf { it.isNotEmpty() }?.let { " · Rules for ${it.size} app" + if (it.size == 1) "" else "s" } ?: ""),
                     style = MaterialTheme.typography.bodySmall,
-                    color = CheroInkSecondary
+                    color = scheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 CheroPrimaryButton(
@@ -225,7 +220,7 @@ fun RuleImportModeDialog(
                 Text(
                     text = "Cancel",
                     style = MaterialTheme.typography.labelLarge,
-                    color = CheroInkSecondary
+                    color = scheme.onSurfaceVariant
                 )
             }
         }

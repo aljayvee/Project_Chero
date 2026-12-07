@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -41,11 +42,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,40 +65,71 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.chero.autoswipe.R
-import com.chero.autoswipe.ui.theme.CheroBg
-import com.chero.autoswipe.ui.theme.CheroInkMuted
-import com.chero.autoswipe.ui.theme.CheroInkPrimary
-import com.chero.autoswipe.ui.theme.CheroInkSecondary
-import com.chero.autoswipe.ui.theme.CheroOutline
-import com.chero.autoswipe.ui.theme.CheroOutlineStrong
-import com.chero.autoswipe.ui.theme.CheroSurface
 import com.chero.autoswipe.ui.theme.TabularNumberMedium
+import com.chero.autoswipe.ui.theme.cheroSemanticColors
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
 
-private val ScrimColor = Color(0x9E14161A)
-
+/**
+ * Mandatory first-run (and policy-update) consent: the user reads the full Terms of Service,
+ * then the full Privacy Policy, each scrolled to the end. Only after reaching the end of both
+ * does the agreement modal appear; there is no other way to accept.
+ */
 @Composable
 fun OnboardingLegalOverlay(
+    isPolicyUpdate: Boolean,
     onAccept: () -> Unit,
     onExitApp: () -> Unit
 ) {
-    var isAccepted by rememberSaveable { mutableStateOf(false) }
-    var activeDocument by remember { mutableStateOf<LegalDocumentType?>(null) }
+    val scheme = MaterialTheme.colorScheme
+    val density = LocalDensity.current
+    var progress by rememberSaveable(stateSaver = LegalReadingProgress.Saver) {
+        mutableStateOf(LegalReadingProgress())
+    }
+    var showAgreement by rememberSaveable { mutableStateOf(false) }
+    val termsScroll = rememberScrollState()
+    val privacyScroll = rememberScrollState()
 
-    BackHandler(onBack = onExitApp)
+    val page = progress.page
+    val onTerms = page == LegalDocumentType.TERMS
+    val activeScroll = if (onTerms) termsScroll else privacyScroll
+    val pageReadToEnd = if (onTerms) progress.termsReadToEnd else progress.privacyReadToEnd
+    val endTolerancePx = with(density) { 24.dp.roundToPx() }
 
-    activeDocument?.let { doc ->
-        LegalDocumentSheet(
-            initialDocument = doc,
-            onDismiss = { activeDocument = null }
+    BackHandler {
+        if (onTerms) onExitApp() else progress = progress.backToTerms()
+    }
+
+    // Mark the open document as read once its end scrolls into view (or it fits on screen).
+    // Reaching the end of the Privacy Policy, with the Terms already read, opens the agreement.
+    LaunchedEffect(page) {
+        snapshotFlow {
+            LegalReadingProgress.hasReachedEnd(activeScroll.value, activeScroll.maxValue, endTolerancePx)
+        }.first { it }
+        val couldAgreeBefore = progress.canAgree
+        progress = progress.markReadToEnd(page)
+        if (!couldAgreeBefore && progress.canAgree) {
+            showAgreement = true
+        }
+    }
+
+    if (showAgreement) {
+        LegalAgreementDialog(
+            onAgree = {
+                showAgreement = false
+                onAccept()
+            },
+            onReadAgain = { showAgreement = false }
         )
     }
 
     Surface(
-        color = CheroBg,
+        color = scheme.background,
         modifier = Modifier.fillMaxSize()
     ) {
         Column(
@@ -106,105 +140,216 @@ fun OnboardingLegalOverlay(
         ) {
             Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 24.dp, vertical = 24.dp),
-                verticalArrangement = Arrangement.Center
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 12.dp)
             ) {
                 Text(
-                    text = "Terms and Privacy",
-                    style = MaterialTheme.typography.headlineLarge,
-                    color = CheroInkPrimary
+                    text = if (onTerms) "Step 1 of 2" else "Step 2 of 2",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = scheme.onSurfaceVariant
                 )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Before setting up Chero, review how the app uses Accessibility and handles your data on your device.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = CheroInkSecondary
+                    text = page.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = scheme.onSurface
                 )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                CheroTonalGroup(
-                    contentPadding = PaddingValues(18.dp)
-                ) {
-                    LegalContent.summaryPoints.forEachIndexed { index, (title, subtitle) ->
-                        if (index > 0) {
-                            Spacer(modifier = Modifier.height(16.dp))
-                        }
-                        WelcomeHighlightRow(
-                            title = title,
-                            subtitle = subtitle
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(20.dp))
-
-                LegalDocumentRow(
-                    title = LegalDocumentType.TERMS.title,
-                    subtitle = "App usage rules, Accessibility disclosure, and third-party terms",
-                    onClick = { activeDocument = LegalDocumentType.TERMS }
-                )
-                HorizontalDivider(thickness = 1.dp, color = CheroOutline)
-                LegalDocumentRow(
-                    title = LegalDocumentType.PRIVACY.title,
-                    subtitle = "Offline design, on-device OCR, and local storage details",
-                    onClick = { activeDocument = LegalDocumentType.PRIVACY }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = LegalContent.POLICY_LABEL,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = scheme.onSurfaceVariant
                 )
             }
 
-            HorizontalDivider(thickness = 1.dp, color = CheroOutline)
+            LegalReadingProgressBar(
+                fraction = legalReadFraction(
+                    scrollValue = activeScroll.value,
+                    maxScroll = activeScroll.maxValue,
+                    readToEnd = pageReadToEnd
+                )
+            )
 
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .weight(1f)
+                    .verticalScroll(activeScroll)
+                    .padding(horizontal = 24.dp, vertical = 20.dp)
             ) {
+                if (onTerms) {
+                    Text(
+                        text = if (isPolicyUpdate) {
+                            "Chero's Terms of Service and Privacy Policy have changed. Read both to the end, then confirm you agree to keep using Chero."
+                        } else {
+                            "Before you set up Chero, read the Terms of Service and the Privacy Policy to the end. They explain how Chero uses Accessibility and the camera, and what stays on your phone."
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = scheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    CheroTonalGroup(contentPadding = PaddingValues(18.dp)) {
+                        LegalContent.summaryPoints.forEachIndexed { index, (title, subtitle) ->
+                            if (index > 0) {
+                                Spacer(modifier = Modifier.height(16.dp))
+                            }
+                            WelcomeHighlightRow(title = title, subtitle = subtitle)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(28.dp))
+                }
+
+                LegalSectionsList(
+                    sections = if (onTerms) LegalContent.termsSections else LegalContent.privacySections
+                )
+
+                Spacer(modifier = Modifier.height(28.dp))
+                Text(
+                    text = "End of the ${page.title}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = scheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 14.dp)
+            ) {
+                if (onTerms) {
+                    CheroPrimaryButton(
+                        text = if (progress.termsReadToEnd) "Continue to Privacy Policy" else "Read to the end to continue",
+                        trailingIconRes = if (progress.termsReadToEnd) R.drawable.ic_lucide_arrow_right else null,
+                        enabled = progress.termsReadToEnd,
+                        onClick = { progress = progress.openPrivacy() },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    CheroSecondaryButton(
+                        text = "Back to Terms",
+                        onClick = { progress = progress.backToTerms() },
+                        modifier = Modifier.weight(1f)
+                    )
+                    CheroPrimaryButton(
+                        text = if (progress.canAgree) "Review and agree" else "Read to the end",
+                        enabled = progress.canAgree,
+                        onClick = { showAgreement = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun legalReadFraction(scrollValue: Int, maxScroll: Int, readToEnd: Boolean): Float = when {
+    readToEnd -> 1f
+    maxScroll == Int.MAX_VALUE || maxScroll <= 0 -> 0f
+    else -> (scrollValue.toFloat() / maxScroll).coerceIn(0f, 1f)
+}
+
+@Composable
+private fun LegalReadingProgressBar(fraction: Float) {
+    val scheme = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+            .background(scheme.surfaceContainerHigh)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(fraction)
+                .height(3.dp)
+                .background(scheme.primary)
+        )
+    }
+}
+
+@Composable
+private fun LegalAgreementDialog(
+    onAgree: () -> Unit,
+    onReadAgain: () -> Unit
+) {
+    val scheme = MaterialTheme.colorScheme
+    var confirmedRead by rememberSaveable { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onReadAgain,
+        properties = DialogProperties(dismissOnClickOutside = false),
+        shape = RoundedCornerShape(16.dp),
+        containerColor = scheme.surfaceContainerHigh,
+        title = {
+            Text(
+                text = "Agree to the Terms and Privacy Policy?",
+                style = MaterialTheme.typography.titleMedium,
+                color = scheme.onSurface
+            )
+        },
+        text = {
+            Column {
+                Text(
+                    text = "You've reached the end of both documents (${LegalContent.POLICY_LABEL}). You need to agree to them to use Chero.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = scheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .defaultMinSize(minHeight = 52.dp)
+                        .defaultMinSize(minHeight = 48.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .clickable(
                             role = Role.Checkbox,
-                            onClick = { isAccepted = !isAccepted }
+                            onClick = { confirmedRead = !confirmedRead }
                         )
-                        .padding(vertical = 8.dp, horizontal = 2.dp)
+                        .padding(vertical = 6.dp, horizontal = 2.dp)
                 ) {
                     Checkbox(
-                        checked = isAccepted,
+                        checked = confirmedRead,
                         onCheckedChange = null,
                         colors = CheckboxDefaults.colors(
-                            checkedColor = CheroInkPrimary,
-                            uncheckedColor = CheroOutlineStrong,
-                            checkmarkColor = CheroBg
+                            checkedColor = scheme.primary,
+                            uncheckedColor = scheme.outline,
+                            checkmarkColor = scheme.onPrimary
                         )
                     )
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
-                        text = "I agree to the Terms of Service and Privacy Policy",
+                        text = "I have read and agree to the Terms of Service and Privacy Policy",
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
-                        color = CheroInkPrimary
+                        color = scheme.onSurface
                     )
                 }
-
-                Spacer(modifier = Modifier.height(12.dp))
-
-                CheroPrimaryButton(
-                    text = "Continue",
-                    trailingIconRes = R.drawable.ic_lucide_arrow_right,
-                    enabled = isAccepted,
-                    onClick = onAccept,
-                    modifier = Modifier.fillMaxWidth()
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onReadAgain) {
+                Text(
+                    text = "Read again",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = scheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onAgree, enabled = confirmedRead) {
+                Text(
+                    text = "Agree and continue",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (confirmedRead) scheme.primary else scheme.onSurfaceVariant.copy(alpha = 0.65f)
                 )
             }
         }
-    }
+    )
 }
 
 @Composable
@@ -212,10 +357,11 @@ fun OnboardingWelcomeOverlay(
     onStartTour: () -> Unit,
     onSkip: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     BackHandler(onBack = onSkip)
 
     Surface(
-        color = CheroBg,
+        color = scheme.background,
         modifier = Modifier.fillMaxSize()
     ) {
         Column(
@@ -233,14 +379,14 @@ fun OnboardingWelcomeOverlay(
             ) {
                 Surface(
                     shape = ContainerCornerShape,
-                    color = CheroSurface,
+                    color = scheme.secondaryContainer,
                     modifier = Modifier.size(56.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             painter = painterResource(R.drawable.ic_lucide_chevrons_up),
                             contentDescription = null,
-                            tint = CheroInkPrimary,
+                            tint = scheme.onSecondaryContainer,
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -249,37 +395,37 @@ fun OnboardingWelcomeOverlay(
                 Spacer(modifier = Modifier.height(24.dp))
 
                 Text(
-                    text = "Watch TikTok without touching your phone",
+                    text = "Watch short videos without touching your phone",
                     style = MaterialTheme.typography.headlineLarge,
-                    color = CheroInkPrimary
+                    color = scheme.onSurface
                 )
 
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Text(
-                    text = "Chero watches for ads and skips them automatically while your hands are busy. This quick 5-step tour takes about 30 seconds.",
+                    text = "Chero skips ads, advances finished drama episodes, and responds to hand waves across your favorite video apps. This quick 5-step tour takes about 30 seconds.",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = CheroInkSecondary
+                    color = scheme.onSurfaceVariant
                 )
 
                 Spacer(modifier = Modifier.height(28.dp))
 
                 CheroTonalGroup(
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(18.dp)
+                    contentPadding = PaddingValues(18.dp)
                 ) {
                     WelcomeHighlightRow(
-                        title = "Skips ads automatically",
-                        subtitle = "Waits for ad timers to finish and swipes to your next episode."
+                        title = "Skips ads & advances episodes",
+                        subtitle = "Waits out ad timers, taps Skip buttons, and moves to the next episode automatically."
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     WelcomeHighlightRow(
-                        title = "Built for chores",
-                        subtitle = "Keeps your screen awake and gives you a small movable button over TikTok."
+                        title = "Wave control & bedtime timer",
+                        subtitle = "Wave over the top bezel to swipe hands-free, or set a sleep timer before bed."
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     WelcomeHighlightRow(
-                        title = "Easy to teach",
-                        subtitle = "If an ad ever slips through, save its text in one tap."
+                        title = "Teachable & 100% on-device",
+                        subtitle = "Save new ad phrases or icon-only Skip buttons in one tap. Nothing leaves your phone."
                     )
                 }
             }
@@ -307,11 +453,12 @@ private fun WelcomeHighlightRow(
     title: String,
     subtitle: String
 ) {
+    val scheme = MaterialTheme.colorScheme
     Row(verticalAlignment = Alignment.Top) {
         Surface(
             shape = ChipCornerShape,
-            color = CheroBg,
-            border = BorderStroke(1.dp, CheroOutline),
+            color = scheme.surface,
+            border = BorderStroke(1.dp, scheme.outlineVariant),
             modifier = Modifier
                 .padding(top = 2.dp)
                 .size(24.dp)
@@ -320,7 +467,7 @@ private fun WelcomeHighlightRow(
                 Icon(
                     painter = painterResource(R.drawable.ic_lucide_check),
                     contentDescription = null,
-                    tint = CheroInkPrimary,
+                    tint = scheme.primary,
                     modifier = Modifier.size(14.dp)
                 )
             }
@@ -331,13 +478,13 @@ private fun WelcomeHighlightRow(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = CheroInkPrimary
+                color = scheme.onSurface
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = CheroInkSecondary
+                color = scheme.onSurfaceVariant
             )
         }
     }
@@ -353,6 +500,10 @@ fun OnboardingSpotlightOverlay(
     onNext: () -> Unit,
     onSkip: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
+    val semantic = MaterialTheme.cheroSemanticColors
+    val reducedMotion = rememberReducedMotionEnabled()
+
     BackHandler {
         if (stepIndex > 0) onBack() else onSkip()
     }
@@ -363,6 +514,7 @@ fun OnboardingSpotlightOverlay(
     val strokePx = with(density) { 1.5.dp.toPx() }
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val cutoutBorderColor = scheme.primary
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val screenW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
@@ -378,7 +530,10 @@ fun OnboardingSpotlightOverlay(
             if (ri - l > 4f && b - t > 4f) Rect(l, t, ri, b) else null
         }
 
-        val animSpec = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
+        val animSpec = tween<Float>(
+            durationMillis = if (reducedMotion) 0 else 220,
+            easing = FastOutSlowInEasing
+        )
         val animLeft by animateFloatAsState(rawCutout?.left ?: (screenW * 0.5f), animSpec, label = "cutL")
         val animTop by animateFloatAsState(rawCutout?.top ?: (screenH * 0.4f), animSpec, label = "cutT")
         val animRight by animateFloatAsState(rawCutout?.right ?: (screenW * 0.5f), animSpec, label = "cutR")
@@ -386,13 +541,12 @@ fun OnboardingSpotlightOverlay(
 
         val hasCutout = rawCutout != null && (animRight - animLeft) > 8f && (animBottom - animTop) > 8f
 
-        // 1. Visual dimmed scrim with clear spotlight cutout (zero pointer interception)
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
         ) {
-            drawRect(color = ScrimColor)
+            drawRect(color = semantic.scrim)
             if (hasCutout) {
                 val topLeft = Offset(animLeft, animTop)
                 val size = Size(animRight - animLeft, animBottom - animTop)
@@ -405,7 +559,7 @@ fun OnboardingSpotlightOverlay(
                     blendMode = BlendMode.Clear
                 )
                 drawRoundRect(
-                    color = CheroBg,
+                    color = cutoutBorderColor,
                     topLeft = topLeft,
                     size = size,
                     cornerRadius = radius,
@@ -414,7 +568,6 @@ fun OnboardingSpotlightOverlay(
             }
         }
 
-        // 2. Live tap-through geometry: block stray taps strictly outside the cutout
         val noRipple = remember { MutableInteractionSource() }
         if (hasCutout) {
             val topH = animTop.roundToInt().coerceAtLeast(0)
@@ -425,7 +578,6 @@ fun OnboardingSpotlightOverlay(
             val rightX = animRight.roundToInt().coerceIn(0, constraints.maxWidth)
             val rightW = (constraints.maxWidth - rightX).coerceAtLeast(0)
 
-            // Top band
             if (topH > 0) {
                 Box(
                     modifier = Modifier
@@ -434,7 +586,6 @@ fun OnboardingSpotlightOverlay(
                         .clickable(interactionSource = noRipple, indication = null) {}
                 )
             }
-            // Bottom band
             if (bottomH > 0) {
                 Box(
                     modifier = Modifier
@@ -444,7 +595,6 @@ fun OnboardingSpotlightOverlay(
                         .clickable(interactionSource = noRipple, indication = null) {}
                 )
             }
-            // Left band
             if (leftW > 0 && midH > 0) {
                 Box(
                     modifier = Modifier
@@ -454,7 +604,6 @@ fun OnboardingSpotlightOverlay(
                         .clickable(interactionSource = noRipple, indication = null) {}
                 )
             }
-            // Right band
             if (rightW > 0 && midH > 0) {
                 Box(
                     modifier = Modifier
@@ -472,7 +621,6 @@ fun OnboardingSpotlightOverlay(
             )
         }
 
-        // 3. Smart-positioned monochrome step card (docks in whichever half has more breathing room)
         val spaceBelow = if (rawCutout != null) (safeBottom - rawCutout.bottom) else screenH
         val spaceAbove = if (rawCutout != null) (rawCutout.top - safeTop) else 0f
         val placeAtTop = rawCutout != null && spaceAbove > spaceBelow && spaceBelow < with(density) { 260.dp.toPx() }
@@ -506,13 +654,14 @@ private fun OnboardingStepCard(
     onNext: () -> Unit,
     onSkip: () -> Unit
 ) {
+    val scheme = MaterialTheme.colorScheme
     val isLastStep = stepIndex == totalSteps - 1
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = CheroBg,
-        border = BorderStroke(1.dp, CheroOutline),
-        shadowElevation = 6.dp,
+        shape = RoundedCornerShape(16.dp),
+        color = scheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, scheme.outlineVariant),
+        shadowElevation = 4.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
@@ -524,23 +673,22 @@ private fun OnboardingStepCard(
                 Text(
                     text = "Step ${stepIndex + 1} of $totalSteps",
                     style = TabularNumberMedium,
-                    color = CheroInkSecondary
+                    color = scheme.onSurfaceVariant
                 )
                 TextButton(
                     onClick = onSkip,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = "Skip",
                         style = MaterialTheme.typography.labelLarge,
-                        color = CheroInkSecondary
+                        color = scheme.onSurfaceVariant
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // 5-segment monochrome progress track
             Row(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -551,7 +699,7 @@ private fun OnboardingStepCard(
                             .weight(1f)
                             .height(4.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(if (idx <= stepIndex) CheroInkPrimary else CheroOutline)
+                            .background(if (idx <= stepIndex) scheme.primary else scheme.outlineVariant)
                     )
                 }
             }
@@ -561,7 +709,7 @@ private fun OnboardingStepCard(
             Text(
                 text = stepSpec.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = CheroInkPrimary
+                color = scheme.onSurface
             )
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -569,7 +717,7 @@ private fun OnboardingStepCard(
             Text(
                 text = stepSpec.description,
                 style = MaterialTheme.typography.bodyMedium,
-                color = CheroInkSecondary
+                color = scheme.onSurfaceVariant
             )
 
             if (stepSpec.interactiveHint != null) {
@@ -577,7 +725,7 @@ private fun OnboardingStepCard(
                 Text(
                     text = stepSpec.interactiveHint,
                     style = MaterialTheme.typography.bodySmall,
-                    color = CheroInkMuted
+                    color = scheme.onSurfaceVariant.copy(alpha = 0.8f)
                 )
             }
 

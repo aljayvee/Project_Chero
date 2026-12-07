@@ -40,7 +40,14 @@ data class ParsedScreenSignals(
     val clickableContinuityTarget: ScreenNodeInfo? = null,
     val continuityTargetLabel: String? = null,
     val continuityIsPromoDismiss: Boolean = false,
-    val hasActiveVideoAd: Boolean = false
+    val hasActiveVideoAd: Boolean = false,
+    /** Mid-roll / overlay ad inside a Reel or video that auto-resumes when finished (never swipe). */
+    val isInStreamAd: Boolean = false,
+    /** Episode number shown on screen ("Ep 12", "Episode 12", "第12集"), used to notice app auto-scroll. */
+    val episodeNumber: Int? = null,
+    /** The app's own "next episode in 3s" / "Up next 5" autoplay countdown (never an ad timer). */
+    val autoPlayNextCue: String? = null,
+    val autoPlayNextSeconds: Int? = null
 )
 
 /**
@@ -67,6 +74,13 @@ object CountdownParser {
     private val standaloneSecondsPattern = Regex("""^(\d{1,3})\s*(?:s|sec|secs|seconds?)\.?$""", RegexOption.IGNORE_CASE)
     private val standaloneClockPattern = Regex("""^0?([0-2]):([0-5]\d)$""")
     private val inlineClockWithAdPattern = Regex("""^0?0:([0-5]\d)\s*(?:left|remaining)$""", RegexOption.IGNORE_CASE)
+
+    // Navigation hints on Reels / Shorts feeds that contain "swipe up" but are NOT post-ad ready cues
+    private val nonAdSwipeUpHintPhrases = listOf(
+        "swipe up to see more",
+        "swipe up for more",
+        "reel. swipe up"
+    )
 
     // Guard pattern: phrases like "Swipe up in 5s", "Skip in 3", "You can skip in 4" are NOT ready yet!
     private val futureCountdownGuard = Regex(
@@ -108,6 +122,22 @@ object CountdownParser {
         "ad_close",
         "reward_close",
         "tt_video_ad_close"
+    )
+
+    // In-stream / mid-roll / overlay ad phrases inside a Reel or video (auto-resumes video when done)
+    private val inStreamAdPhrases = listOf(
+        "ad break",
+        "ad starting",
+        "ad will end",
+        "your video will resume",
+        "video will resume",
+        "resumes after ad",
+        "video will play after ad",
+        "after this ad",
+        "you can skip",
+        "skip ad",
+        "skip ads",
+        "close ad"
     )
 
     // View ID tokens indicating an active video ad on YouTube or streaming players (used for Tap-Only ad state & auto-mute)
@@ -247,8 +277,57 @@ object CountdownParser {
         "profile_header"
     )
 
-    // Playback progress clock format: "01:25 / 01:30" or "00:45/01:12"
-    private val playbackClockRatioPattern = Regex("""^(\d{1,2}):([0-5]\d)\s*/\s*(\d{1,2}):([0-5]\d)$""")
+    // Playback progress clock format: "01:25 / 01:30", "00:45/01:12" or "0:12 of 0:45" (player content descriptions)
+    private val playbackClockRatioPattern = Regex(
+        """^(\d{1,2}):([0-5]\d)\s*(?:/|of)\s*(\d{1,2}):([0-5]\d)$""",
+        RegexOption.IGNORE_CASE
+    )
+    private val embeddedClockRatioPattern = Regex(
+        """(?<![\d:])\d{1,2}:[0-5]\d\s*(?:/|of)\s*\d{1,2}:[0-5]\d(?![\d:])""",
+        RegexOption.IGNORE_CASE
+    )
+    private val percentProgressPattern = Regex("""^(\d{1,3}(?:[.,]\d+)?)\s*%$""")
+
+    // The app's own autoplay countdown to the next episode: "Next episode in 3s", "Up next in 5",
+    // "Autoplay in 3", "Playing next in 4s". These mean the app auto-scrolls by itself.
+    private val autoPlayCountdownPattern = Regex(
+        """(?:up\s*next|auto-?\s*play(?:ing)?(?:\s*next)?|playing\s*next|plays?\s*next|starting\s*next|next\s*episode(?:\s*(?:starts?|plays?|will\s*(?:start|play)))?)\s*(?:episode\s*)?(?:in|after)\s*(\d{1,2})\s*(?:s|sec|secs|seconds?)?(?![\p{L}\p{N}])""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Number-less autoplay labels; a standalone "3s" badge next to one is the autoplay timer
+    private val autoPlayLabelPhrases = listOf(
+        "up next",
+        "autoplay",
+        "auto-play",
+        "auto play",
+        "playing next",
+        "next episode starts",
+        "next episode will play",
+        "starting next episode"
+    )
+
+    // Words that make a "next episode in 5s" line part of an ad / reward flow instead of autoplay
+    private val autoPlayAdGuardTokens = listOf("ad", "ads", "reward", "unlock", "sponsored", "skip", "swipe", "watch")
+
+    // "Ep 12", "EP.12", "Episode 12", "Episodio 12", "Tập 12", "第12集", "第12话"
+    private val episodeNumberPatterns = listOf(
+        Regex("""(?<![\p{L}\p{N}])(?:ep|eps|episode|episodio|épisode|tập|ตอนที่)\s*[.:#\-]?\s*(\d{1,4})(?![\p{N}])""", RegexOption.IGNORE_CASE),
+        Regex("""第\s*(\d{1,4})\s*[集话話]""")
+    )
+
+    // View IDs of player progress bars / scrubbers whose RangeInfo is worth reading even when the
+    // view is a custom class rather than a SeekBar / ProgressBar (e.g. YouTube's reel_progress_bar)
+    private val playbackProgressViewIdTokens = listOf(
+        "progress_bar",
+        "progressbar",
+        "seek_bar",
+        "seekbar",
+        "scrubber",
+        "time_bar",
+        "timebar",
+        "playback_progress"
+    )
 
     // High-confidence clickable Next Episode button view ID tokens
     private val nextEpisodeViewIdTokens = listOf(
@@ -361,6 +440,11 @@ object CountdownParser {
         var clockProgressFraction: Float? = null
         var clockDurationSec: Int? = null
         var manualPauseDetected = false
+        var matchedAutoPlayCue: String? = null
+        var matchedAutoPlaySeconds: Int? = null
+        var sawAutoPlayLabel = false
+        var autoPlayLabelText: String? = null
+        var episodeNumber: Int? = null
 
         for (text in cleanedTexts) {
             val lower = text.lowercase()
@@ -401,8 +485,31 @@ object CountdownParser {
                 matchedStrictInstantBadge = findStrictInstantBadge(text, lower, instantAdBadges, source)
             }
 
+            // 1c. The app's own autoplay countdown ("Next episode in 3s"): never an ad timer
+            var isAutoPlayText = false
+            if (text.length <= 60) {
+                val autoPlaySec = extractAutoPlayCountdown(lower)
+                if (autoPlaySec != null) {
+                    isAutoPlayText = true
+                    if (matchedAutoPlayCue == null) {
+                        matchedAutoPlayCue = text
+                        matchedAutoPlaySeconds = autoPlaySec
+                    }
+                } else if (!sawAutoPlayLabel && autoPlayLabelPhrases.any { lower.contains(it) } &&
+                    autoPlayAdGuardTokens.none { wordBoundaryRegex(it).containsMatchIn(lower) }
+                ) {
+                    sawAutoPlayLabel = true
+                    autoPlayLabelText = text
+                }
+            }
+
+            // 1d. Episode number ("Ep 12") from short labels, not long captions
+            if (episodeNumber == null && text.length <= 40) {
+                episodeNumber = extractEpisodeNumber(text)
+            }
+
             // 2. Check explicit countdown phrases
-            if (bestExplicitSeconds == null && text.length <= 90) {
+            if (bestExplicitSeconds == null && text.length <= 90 && !isAutoPlayText) {
                 val explicit = extractExplicitCountdown(text)
                 if (explicit != null) {
                     bestExplicitSeconds = explicit
@@ -419,8 +526,11 @@ object CountdownParser {
                 }
             }
 
-            // 4. Check ready-to-swipe cues (strictly skipping strings that still say "in 5s")
-            if (matchedReadyCue == null && text.length <= 70 && !futureCountdownGuard.containsMatchIn(lower)) {
+            // 4. Check ready-to-swipe cues (strictly skipping strings that still say "in 5s" or Reels nav hints)
+            if (matchedReadyCue == null && text.length <= 70 &&
+                !futureCountdownGuard.containsMatchIn(lower) &&
+                nonAdSwipeUpHintPhrases.none { lower.contains(it) }
+            ) {
                 val ready = findReadyKeyword(lower, readyKeywords)
                 if (ready != null) {
                     matchedReadyCue = text
@@ -437,6 +547,17 @@ object CountdownParser {
                     matchedEpisodeEndCue = text
                 }
             }
+        }
+
+        // A bare "3s" badge beside an "Up next" / "Autoplay" label (and no ad words) is the app's
+        // autoplay timer, not an ad countdown
+        if (matchedAutoPlayCue == null && sawAutoPlayLabel && bestExplicitSeconds == null &&
+            bestStandaloneSeconds != null && matchedAd == null && matchedStrictInstantBadge == null
+        ) {
+            matchedAutoPlayCue = autoPlayLabelText
+            matchedAutoPlaySeconds = bestStandaloneSeconds
+            bestStandaloneSeconds = null
+            bestStandaloneRaw = null
         }
 
         val finalSeconds = bestExplicitSeconds ?: bestStandaloneSeconds
@@ -469,13 +590,21 @@ object CountdownParser {
         }
 
         val verticalShortFeed = if (!source.equals("OCR", ignoreCase = true)) {
-            detectVerticalShortFeed(nodes)
+            detectVerticalShortFeed(nodes, cleanedTexts)
         } else {
             false
         }
 
         val activeVideoAdNode = detectActiveVideoAdNode(nodes, cleanedTexts)
         val hasAd = matchedAd != null || matchedStrictInstantBadge != null || isExplicit || activeVideoAdNode
+
+        val hasBareAdBadge = matchedStrictInstantBadge?.trim()?.equals("ad", ignoreCase = true) == true
+        val hasInStreamPhrase = cleanedTexts.any { text ->
+            if (text.length > 80) return@any false
+            val lower = text.lowercase()
+            inStreamAdPhrases.any { lower.contains(it) }
+        }
+        val isInStreamAd = activeVideoAdNode || hasBareAdBadge || hasInStreamPhrase
 
         val continuityResult = if (nodes.isNotEmpty() && !source.equals("OCR", ignoreCase = true)) {
             findTapOnlyContinuityTarget(cleanedTexts, nodes, hasAdContext = hasAd)
@@ -506,8 +635,29 @@ object CountdownParser {
             clickableContinuityTarget = continuityResult?.first,
             continuityTargetLabel = continuityResult?.second,
             continuityIsPromoDismiss = continuityResult?.third ?: false,
-            hasActiveVideoAd = activeVideoAdNode || matchedStrictInstantBadge != null || isExplicit
+            hasActiveVideoAd = activeVideoAdNode || matchedStrictInstantBadge != null || isExplicit,
+            isInStreamAd = isInStreamAd,
+            episodeNumber = episodeNumber,
+            autoPlayNextCue = matchedAutoPlayCue,
+            autoPlayNextSeconds = matchedAutoPlaySeconds
         )
+    }
+
+    /** Seconds from the app's own "Next episode in 3s" autoplay line, or null (also for ad / reward lines). */
+    private fun extractAutoPlayCountdown(lowerText: String): Int? {
+        val m = autoPlayCountdownPattern.find(lowerText) ?: return null
+        if (autoPlayAdGuardTokens.any { wordBoundaryRegex(it).containsMatchIn(lowerText) }) return null
+        val sec = m.groupValues[1].toIntOrNull() ?: return null
+        return if (sec in 0..30) sec else null
+    }
+
+    /** Episode number from a short label like "Ep 12", "EP.12", "Episode 12 | 80" or "第12集". */
+    fun extractEpisodeNumber(text: String): Int? {
+        for (pattern in episodeNumberPatterns) {
+            val n = pattern.find(text)?.groupValues?.get(1)?.toIntOrNull()
+            if (n != null && n in 1..9999) return n
+        }
+        return null
     }
 
     fun detectInteractionSheet(
@@ -851,17 +1001,125 @@ object CountdownParser {
         return false
     }
 
-    private fun detectVerticalShortFeed(nodes: List<ScreenNodeInfo>): Boolean {
-        for (node in nodes) {
-            val lowerId = node.viewId?.trim()?.lowercase().orEmpty()
-            if (lowerId.isEmpty()) continue
-            if (youtubeShortsViewIdTokens.any { lowerId.contains(it) } ||
-                facebookReelsViewIdTokens.any { lowerId.contains(it) }
-            ) {
-                return true
+    private fun detectVerticalShortFeed(
+        nodes: List<ScreenNodeInfo>,
+        cleanedTexts: List<String> = emptyList()
+    ): Boolean {
+        if (nodes.any { isShortFeedViewId(it.viewId) }) return true
+
+        // Facebook (Litho) strips resource IDs to "(name removed)" or empty strings in production.
+        // Fall back to full-screen vertical Reel canvas + structural layout cues while strictly
+        // excluding News Feed, Watch 16:9 videos, and regular long-form video pages.
+        if (cleanedTexts.any { text ->
+                val lower = text.lowercase()
+                lower == "what's on your mind?" || lower == "create story"
+            }
+        ) {
+            return false
+        }
+
+        val maxWidth = nodes.maxOfOrNull { it.width } ?: 0
+        if (maxWidth < 480) return false
+
+        val minCanvasWidth = (maxWidth * 0.85f).toInt().coerceAtLeast(480)
+        val portraitCanvases = nodes.filter { node ->
+            node.width >= minCanvasWidth &&
+                node.height >= 700 &&
+                node.height.toFloat() >= node.width.toFloat() * 1.35f
+        }
+        if (portraitCanvases.isEmpty()) return false
+
+        // Cue 1: Explicit full-screen portrait Reel canvas (e.g. Facebook desc="Reel" or "Reel. Swipe up to see more.")
+        if (portraitCanvases.any { node ->
+                val lower = node.text.trim().lowercase()
+                lower == "reel" || lower == "reels" || lower.startsWith("reel.")
+            }
+        ) {
+            return true
+        }
+
+        val hasReelCueText = cleanedTexts.any { text ->
+            val lower = text.lowercase()
+            lower == "reels" ||
+                lower == "reel" ||
+                lower.contains("'s reels") ||
+                lower.contains("original audio")
+        }
+        val hasFullScreenVideoControlsCanvas = portraitCanvases.any { node ->
+            val lower = node.text.trim().lowercase()
+            lower.contains("tap to show video controls") || lower.contains("tap to hide video controls")
+        }
+
+        // Count clickable buttons stacked vertically along the right edge (Like / Comment / Share / Save / More)
+        val rightEdgeThresholdX = (maxWidth * 0.75f).toInt()
+        val tallestCanvasHeight = portraitCanvases.maxOf { it.height }
+        val minActionY = (tallestCanvasHeight * 0.35f).toInt()
+        val rightEdgeButtons = nodes.filter { node ->
+            node.isClickable &&
+                node.hasValidBounds &&
+                node.centerX >= rightEdgeThresholdX &&
+                node.centerY >= minActionY &&
+                node.width <= (maxWidth * 0.30f).toInt()
+        }
+        val alignedRightColumnCount = maxAlignedVerticalColumnCount(rightEdgeButtons)
+
+        if (hasFullScreenVideoControlsCanvas && (hasReelCueText || alignedRightColumnCount >= 3)) {
+            return true
+        }
+
+        // Language-agnostic fallback: tall full-screen portrait canvas (>= 1.40 aspect) with a
+        // 4+ button vertical action stack on the right edge (universal Reels / Shorts layout).
+        val hasTallPortraitCanvas = portraitCanvases.any { node ->
+            node.height.toFloat() >= node.width.toFloat() * 1.40f
+        }
+        return hasTallPortraitCanvas && alignedRightColumnCount >= 4
+    }
+
+    private fun maxAlignedVerticalColumnCount(buttons: List<ScreenNodeInfo>): Int {
+        if (buttons.size < 3) return 0
+        var best = 0
+        for (anchor in buttons) {
+            val aligned = buttons.filter { kotlin.math.abs(it.centerX - anchor.centerX) <= 64 }
+            if (aligned.size >= 3) {
+                val minY = aligned.minOf { it.centerY }
+                val maxY = aligned.maxOf { it.centerY }
+                if (maxY - minY >= 250 && aligned.size > best) {
+                    best = aligned.size
+                }
             }
         }
-        return false
+        return best
+    }
+
+    /** True for view IDs of YouTube Shorts / Facebook Reels feed containers and players. */
+    fun isShortFeedViewId(viewId: String?): Boolean {
+        val lowerId = viewId?.trim()?.lowercase().orEmpty()
+        if (lowerId.isEmpty()) return false
+        return youtubeShortsViewIdTokens.any { lowerId.contains(it) } ||
+            facebookReelsViewIdTokens.any { lowerId.contains(it) }
+    }
+
+    /** True for view IDs that look like a video player's progress bar or scrubber. */
+    fun isPlaybackProgressViewId(viewId: String?): Boolean {
+        val lowerId = viewId?.trim()?.lowercase().orEmpty()
+        if (lowerId.isEmpty()) return false
+        return playbackProgressViewIdTokens.any { lowerId.contains(it) }
+    }
+
+    /**
+     * Reads a progress fraction from a progress bar's accessibility description / state text,
+     * such as "0:12 of 0:45", "0:12 / 0:45" or "27%". Returns null for anything else.
+     */
+    fun parseProgressDescription(text: String?): Float? {
+        val clean = text?.trim()?.replace(whitespaceRegex, " ") ?: return null
+        if (clean.isEmpty() || clean.length > 60) return null
+        // Also accepts the clock inside a longer label, e.g. "Video progress 0:12 of 0:45"
+        embeddedClockRatioPattern.find(clean)?.let { m ->
+            extractPlaybackClockRatio(m.value)?.let { return it.first }
+        }
+        val pct = percentProgressPattern.matchEntire(clean)?.groupValues?.get(1)
+            ?.replace(',', '.')?.toFloatOrNull() ?: return null
+        return if (pct in 0f..100f) pct / 100f else null
     }
 
     private fun detectActiveVideoAdNode(
