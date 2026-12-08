@@ -563,8 +563,8 @@ class HandGestureDetectorTest {
         val edgeDecision = detector.onLandmarks(HandLandmarksSample(rightEdgePalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 1_300L), sens)
         assertNull(edgeDecision.triggered)
 
-        // Small distant hand (imagePalmScale = 0.09 < 0.11)
-        val smallPalm = palm.map { HandLandmarkPoint(0.5f + (it.x - 0.5f) * 0.30f, 0.5f + (it.y - 0.5f) * 0.30f, 0f) }
+        // Small distant hand (imagePalmScale = 0.06 < 0.07)
+        val smallPalm = palm.map { HandLandmarkPoint(0.5f + (it.x - 0.5f) * 0.20f, 0.5f + (it.y - 0.5f) * 0.20f, 0f) }
         detector.onLandmarks(HandLandmarksSample(smallPalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 2_000L), sens)
         detector.onLandmarks(HandLandmarksSample(smallPalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 2_150L), sens)
         val smallDecision = detector.onLandmarks(HandLandmarksSample(smallPalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 2_300L), sens)
@@ -606,11 +606,11 @@ class HandGestureDetectorTest {
         assertEquals(HandGestureRejection.LOW_HANDEDNESS, lowHandedness.rejection)
         assertNotNull(lowHandedness.rejectionDetail)
 
-        // Small distant hand (imagePalmScale = 0.09 < 0.11)
-        val smallPalm = palm.map { HandLandmarkPoint(0.5f + (it.x - 0.5f) * 0.30f, 0.5f + (it.y - 0.5f) * 0.30f, 0f) }
+        // Small distant hand (imagePalmScale = 0.06 < 0.07)
+        val smallPalm = palm.map { HandLandmarkPoint(0.5f + (it.x - 0.5f) * 0.20f, 0.5f + (it.y - 0.5f) * 0.20f, 0f) }
         val tooFar = HandGestureDetector().onLandmarks(sample(smallPalm, 1_000L), sens)
         assertEquals(HandGestureRejection.HAND_TOO_FAR, tooFar.rejection)
-        assertTrue(tooFar.rejectionDetail!!.startsWith("palmScale=0.09"))
+        assertTrue(tooFar.rejectionDetail!!.startsWith("palmScale=0.06"))
 
         // Pinky knuckle past the right edge (x > 0.97) while 17 points stay in bounds
         val rightEdgePalm = palm.map { pt -> HandLandmarkPoint(pt.x + 0.36f, pt.y, pt.z) }
@@ -631,6 +631,21 @@ class HandGestureDetectorTest {
         val fresh = HandGestureDetector().onLandmarks(sample(palm, 1_000L), sens)
         assertNull(fresh.rejection)
         assertNull(fresh.rejectionDetail)
+    }
+
+    @Test
+    fun handAtOldTooFarLimitNowTriggers() {
+        val detector = HandGestureDetector()
+        val sens = HandGestureSensitivity.FAST
+        val palm = makeHand(thumbExt = true, indexExt = true, middleExt = true, ringExt = true, pinkyExt = true)
+        // imagePalmScale = 0.09: rejected under the old 0.11 limit, about 75 cm from the camera
+        val farPalm = palm.map { HandLandmarkPoint(0.5f + (it.x - 0.5f) * 0.30f, 0.5f + (it.y - 0.5f) * 0.30f, 0f) }
+        fun sample(ts: Long) = HandLandmarksSample(farPalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = ts)
+
+        assertNull(detector.onLandmarks(sample(1_000L), sens).rejection)
+        detector.onLandmarks(sample(1_150L), sens)
+        val fired = detector.onLandmarks(sample(1_300L), sens)
+        assertEquals(HandGestureTrigger.BuiltIn(HandGesture.PALM_OPEN), fired.triggered)
     }
 
     @Test

@@ -93,7 +93,13 @@ class HandGestureDetector {
         const val PEACE_UPRIGHT_MIN_DY_RATIO = 0.35f
         const val HAND_UPRIGHT_MIN_DY_RATIO = 0.35f
         const val THUMB_VERTICAL_MIN_DY_RATIO = 0.35f
-        const val MIN_IMAGE_PALM_SCALE = 0.11f
+        /**
+         * Smallest wrist-to-middle-knuckle length, as a fraction of the frame, that still counts as
+         * a hand. With a ~75 degree front camera, 0.07 is a hand roughly 90 cm away (0.11 was about
+         * 58 cm). Field tests logged real hands rejected at 0.03-0.08. Going lower lets hands of
+         * people farther behind the user trigger gestures, and gives the model fewer pixels.
+         */
+        const val MIN_IMAGE_PALM_SCALE = 0.07f
         /** Real human hands score ~0.90-0.99 handedness; head/hair/face hallucinations score much lower. */
         const val MIN_HANDEDNESS_CONFIDENCE = 0.84f
         /** Minimum landmarks cleanly inside frame (rejects partial head/hair/phone-grip peeking at borders). */
