@@ -72,6 +72,8 @@ object CheroRepository {
     private const val KEY_HAND_PEACE_SIGN_ACTION = "hand_peace_sign_action"
     private const val KEY_HAND_THREE_FINGER_ACTION = "hand_three_finger_action"
     private const val KEY_HAND_CLOSED_PALM_ACTION = "hand_closed_palm_action"
+    private const val KEY_HAND_THUMB_UP_ACTION = "hand_thumb_up_action"
+    private const val KEY_HAND_THUMB_DOWN_ACTION = "hand_thumb_down_action"
     private const val KEY_HAND_PINCH_OUT_ACTION = "hand_pinch_out_action"
     private const val KEY_HAND_PINCH_IN_ACTION = "hand_pinch_in_action"
     private const val KEY_TREMOR_SAFE_WAVE = "tremor_safe_wave_enabled"
@@ -103,6 +105,7 @@ object CheroRepository {
     private const val KEY_SWIPES_TODAY = "swipes_today"
     private const val KEY_SWIPES_TODAY_DATE = "swipes_today_date"
     private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
+    private const val KEY_APP_PERMISSIONS_OPENED = "app_permissions_opened"
     private const val KEY_LEGAL_ACCEPTED_VERSION = "legal_accepted_version"
     private const val KEY_LEGAL_ACCEPTED_AT_MS = "legal_accepted_at_ms"
 
@@ -163,6 +166,9 @@ object CheroRepository {
     private val _hasCompletedOnboarding = MutableStateFlow(false)
     val hasCompletedOnboarding: StateFlow<Boolean> = _hasCompletedOnboarding.asStateFlow()
 
+    private val _hasOpenedAppPermissions = MutableStateFlow(false)
+    val hasOpenedAppPermissions: StateFlow<Boolean> = _hasOpenedAppPermissions.asStateFlow()
+
     private val _hasAcceptedLegalTerms = MutableStateFlow(false)
     val hasAcceptedLegalTerms: StateFlow<Boolean> = _hasAcceptedLegalTerms.asStateFlow()
 
@@ -188,6 +194,7 @@ object CheroRepository {
         val savedPreset = sp.getInt(KEY_SLEEP_TIMER_PRESET_MINUTES, 0)
         _sleepTimerPresetMinutes.value = savedPreset.takeIf { it > 0 && _sleepTimerEndsAtMs.value > 0L }
         _hasCompletedOnboarding.value = sp.getBoolean(KEY_ONBOARDING_COMPLETED, false)
+        _hasOpenedAppPermissions.value = sp.getBoolean(KEY_APP_PERMISSIONS_OPENED, false)
         _acceptedLegalVersion.value = sp.getInt(KEY_LEGAL_ACCEPTED_VERSION, 0)
         _hasAcceptedLegalTerms.value = _acceptedLegalVersion.value >= CURRENT_LEGAL_VERSION
         val (todayCount, totalCount) = loadSwipeCounts(sp)
@@ -257,6 +264,12 @@ object CheroRepository {
     fun markOnboardingCompleted() {
         _hasCompletedOnboarding.value = true
         prefs?.edit()?.putBoolean(KEY_ONBOARDING_COMPLETED, true)?.apply()
+    }
+
+    fun markAppPermissionsOpened() {
+        if (_hasOpenedAppPermissions.value) return
+        _hasOpenedAppPermissions.value = true
+        prefs?.edit()?.putBoolean(KEY_APP_PERMISSIONS_OPENED, true)?.apply()
     }
 
     fun markLegalTermsAccepted() {
@@ -712,6 +725,9 @@ object CheroRepository {
 
     fun updateRuntimeState(transform: (CheroRuntimeState) -> CheroRuntimeState) {
         _runtimeState.update(transform)
+        if (_runtimeState.value.serviceConnected && !_hasOpenedAppPermissions.value) {
+            markAppPermissionsOpened()
+        }
     }
 
     fun recordSwipe(
@@ -922,6 +938,14 @@ object CheroRepository {
             sp.getString(KEY_HAND_CLOSED_PALM_ACTION, null),
             defaults.handClosedPalmAction
         )
+        val handThumbUpAction = parseSwitchAction(
+            sp.getString(KEY_HAND_THUMB_UP_ACTION, null),
+            defaults.handThumbUpAction
+        )
+        val handThumbDownAction = parseSwitchAction(
+            sp.getString(KEY_HAND_THUMB_DOWN_ACTION, null),
+            defaults.handThumbDownAction
+        )
         val handPinchOutAction = parseSwitchAction(
             sp.getString(KEY_HAND_PINCH_OUT_ACTION, null),
             defaults.handPinchOutAction
@@ -981,6 +1005,8 @@ object CheroRepository {
             handPeaceSignAction = handPeaceSignAction,
             handThreeFingerAction = handThreeFingerAction,
             handClosedPalmAction = handClosedPalmAction,
+            handThumbUpAction = handThumbUpAction,
+            handThumbDownAction = handThumbDownAction,
             handPinchOutAction = handPinchOutAction,
             handPinchInAction = handPinchInAction,
             tremorSafeWaveEnabled = sp.getBoolean(KEY_TREMOR_SAFE_WAVE, defaults.tremorSafeWaveEnabled),
@@ -1059,6 +1085,8 @@ object CheroRepository {
             .putString(KEY_HAND_PEACE_SIGN_ACTION, s.handPeaceSignAction.name)
             .putString(KEY_HAND_THREE_FINGER_ACTION, s.handThreeFingerAction.name)
             .putString(KEY_HAND_CLOSED_PALM_ACTION, s.handClosedPalmAction.name)
+            .putString(KEY_HAND_THUMB_UP_ACTION, s.handThumbUpAction.name)
+            .putString(KEY_HAND_THUMB_DOWN_ACTION, s.handThumbDownAction.name)
             .putString(KEY_HAND_PINCH_OUT_ACTION, s.handPinchOutAction.name)
             .putString(KEY_HAND_PINCH_IN_ACTION, s.handPinchInAction.name)
             .putBoolean(KEY_TREMOR_SAFE_WAVE, s.tremorSafeWaveEnabled)

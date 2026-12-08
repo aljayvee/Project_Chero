@@ -85,6 +85,8 @@ enum class HandGesture(val label: String) {
     PEACE_SIGN("Peace sign"),
     THREE_FINGER("3-finger sign"),
     CLOSED_PALM("Closed palm"),
+    THUMB_UP("Thumb up"),
+    THUMB_DOWN("Thumb down"),
     PINCH_IN("Pinch-in"),
     PINCH_OUT("Pinch-out")
 }
@@ -313,6 +315,8 @@ data class CheroSettings(
     val handPeaceSignAction: SwitchAction = SwitchAction.PLAY_PAUSE_VIDEO,
     val handThreeFingerAction: SwitchAction = SwitchAction.TOGGLE_MUTE,
     val handClosedPalmAction: SwitchAction = SwitchAction.PREVIOUS_VIDEO,
+    val handThumbUpAction: SwitchAction = SwitchAction.VOLUME_UP,
+    val handThumbDownAction: SwitchAction = SwitchAction.VOLUME_DOWN,
     val handPinchOutAction: SwitchAction = SwitchAction.NONE,
     val handPinchInAction: SwitchAction = SwitchAction.NONE,
     val tremorSafeWaveEnabled: Boolean = false,

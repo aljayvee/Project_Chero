@@ -25,7 +25,7 @@ data class HandLandmarksSample(
     val timestampMs: Long
 )
 
-/** Either one of the 6 built-in hand gestures or a user-recorded [CustomHandPose]. */
+/** Either one of the 8 built-in hand gestures or a user-recorded [CustomHandPose]. */
 sealed class HandGestureTrigger {
     abstract val label: String
 
@@ -38,8 +38,27 @@ sealed class HandGestureTrigger {
     }
 }
 
+/** Why a frame with a hand in it did not count toward (or reset) a gesture. */
+enum class HandGestureRejection(val hint: String) {
+    LOW_HANDEDNESS("Not sure it's a hand"),
+    HAND_TOO_FAR("Hand too far - bring it closer"),
+    HAND_OUT_OF_FRAME("Hand partly out of view"),
+    KNUCKLES_CLIPPED("Knuckles cut off at the edge"),
+    MISSING_LANDMARKS("Hand points missing"),
+    PALM_ANGLE("Palm turned too far sideways"),
+    COOLDOWN("Cooldown after last gesture"),
+    NOT_UPRIGHT("Hand not upright"),
+    NO_POSE_MATCH("Pose not recognized"),
+    HOLD_RESET_MOVED("Hand moved during hold"),
+    HOLD_RESET_GAP("Hand lost during hold")
+}
+
 data class HandGestureDecision(
     val triggered: HandGestureTrigger? = null,
+    /** Set when this frame was rejected or restarted a hold; null when it counted normally. */
+    val rejection: HandGestureRejection? = null,
+    /** Measured value behind [rejection], for logs (for example "palmScale=0.08<0.11"). */
+    val rejectionDetail: String? = null,
     val detectedCandidate: HandGestureTrigger? = null,
     val holdProgress: Float = 0f,
     val pinchRatio: Float = 0f,
@@ -48,7 +67,8 @@ data class HandGestureDecision(
     val isLatched: Boolean = false,
     val inCooldown: Boolean = false,
     val isContinuousRepeat: Boolean = false,
-    val liveSignature: List<Float>? = null
+    val liveSignature: List<Float>? = null,
+    val liveOrientation: Pair<Float, Float>? = null
 )
 
 /**
@@ -72,22 +92,37 @@ class HandGestureDetector {
         const val PEACE_NEURAL_MIN_V_SPREAD_RATIO = 0.28f
         const val PEACE_UPRIGHT_MIN_DY_RATIO = 0.35f
         const val HAND_UPRIGHT_MIN_DY_RATIO = 0.35f
-        const val MIN_IMAGE_PALM_SCALE = 0.08f
+        const val THUMB_VERTICAL_MIN_DY_RATIO = 0.35f
+        const val MIN_IMAGE_PALM_SCALE = 0.11f
         /** Real human hands score ~0.90-0.99 handedness; head/hair/face hallucinations score much lower. */
         const val MIN_HANDEDNESS_CONFIDENCE = 0.84f
-        /** Minimum landmarks cleanly inside frame (rejects partial head/hair peeking at bottom edge). */
+        /** Minimum landmarks cleanly inside frame (rejects partial head/hair/phone-grip peeking at borders). */
         const val MIN_IN_BOUNDS_LANDMARKS = 17
+        const val EDGE_IN_BOUNDS_MIN = 0.02f
+        const val EDGE_IN_BOUNDS_MAX = 0.98f
+        const val SIDE_CLIP_MIN_X = 0.03f
+        const val SIDE_CLIP_MAX_X = 0.97f
+        const val BOTTOM_CLIP_MAX_Y = 0.96f
         const val MIN_PALM_ASPECT_RATIO = 0.35f
         const val MAX_PALM_ASPECT_RATIO = 1.30f
+        /** Minimum consecutive matching frames required before a static hold triggers. */
+        const val MIN_HOLD_CONFIRM_FRAMES = 3
+        /** Maximum allowed gap between matching frames during a hold before resetting. */
+        const val MAX_CANDIDATE_FRAME_GAP_MS = 600L
+        /** Maximum wrist drift (as multiple of palm scale) allowed while holding steady to confirm. */
+        const val MAX_HOLD_WRIST_DRIFT_RATIO = 0.85f
         /** Static pose must be continuously absent this long before its one-shot latch clears. */
         const val UNLATCH_ABSENCE_MS = 700L
         /** Steady interval between volume steps while holding a continuous volume gesture (~2 steps/sec). */
         const val CONTINUOUS_VOLUME_STEP_INTERVAL_MS = 500L
-        /** Short absence window to release a continuous volume hold cleanly without stalling on a 1-frame blur. */
-        const val CONTINUOUS_UNLATCH_ABSENCE_MS = 260L
-        /** Post-release guard after lowering a continuous volume gesture so lowering does not misfire another pose. */
-        const val CONTINUOUS_RELEASE_COOLDOWN_MS = 450L
-        const val CUSTOM_POSE_MAX_MAE = 0.14f
+        /** Absence window to release a continuous volume hold cleanly without rapid flicker re-arming. */
+        const val CONTINUOUS_UNLATCH_ABSENCE_MS = 400L
+        /** Post-release guard after lowering a continuous volume gesture so lowering does not re-trigger. */
+        const val CONTINUOUS_RELEASE_COOLDOWN_MS = 900L
+        const val CUSTOM_POSE_MAX_MAE = 0.095f
+        const val CUSTOM_POSE_MAX_FEATURE_DIFF = 0.18f
+        /** Minimum cosine similarity (~45 degrees) between live and saved hand orientation vectors. */
+        const val CUSTOM_POSE_MIN_ORIENTATION_COS = 0.707f
 
         const val PINCH_OPEN_THRESHOLD = 0.50f
         const val PINCH_CLOSED_THRESHOLD = 0.28f
@@ -154,6 +189,46 @@ class HandGestureDetector {
             return sum / CustomHandPoseStore.SIGNATURE_SIZE.toFloat()
         }
 
+        fun signatureMaxDiff(a: List<Float>, b: List<Float>): Float {
+            if (a.size != CustomHandPoseStore.SIGNATURE_SIZE || b.size != CustomHandPoseStore.SIGNATURE_SIZE) {
+                return Float.MAX_VALUE
+            }
+            var maxDiff = 0f
+            for (i in 0 until CustomHandPoseStore.SIGNATURE_SIZE) {
+                val d = abs(a[i] - b[i])
+                if (d > maxDiff) maxDiff = d
+            }
+            return maxDiff
+        }
+
+        /** Extracts the normalized 2D wrist-to-middle-MCP orientation vector in upright image space. */
+        fun extractOrientation(landmarks: List<HandLandmarkPoint>): Pair<Float, Float>? {
+            if (landmarks.size < LANDMARK_COUNT) return null
+            val dx = landmarks[9].x - landmarks[0].x
+            val dy = landmarks[9].y - landmarks[0].y
+            val len = sqrt(dx * dx + dy * dy)
+            if (len < 1e-4f) return null
+            return (dx / len) to (dy / len)
+        }
+
+        fun averageOrientations(samples: List<Pair<Float, Float>>): Pair<Float, Float>? {
+            if (samples.isEmpty()) return null
+            var sumX = 0f
+            var sumY = 0f
+            for ((x, y) in samples) {
+                if (x.isFinite() && y.isFinite()) {
+                    sumX += x
+                    sumY += y
+                }
+            }
+            val len = sqrt(sumX * sumX + sumY * sumY)
+            if (len < 1e-4f) return null
+            return (sumX / len) to (sumY / len)
+        }
+
+        fun orientationCosine(a: Pair<Float, Float>, b: Pair<Float, Float>): Float =
+            a.first * b.first + a.second * b.second
+
         private fun distance(a: HandLandmarkPoint, b: HandLandmarkPoint): Float {
             val dx = a.x - b.x
             val dy = a.y - b.y
@@ -164,6 +239,10 @@ class HandGestureDetector {
 
     private var candidateTrigger: HandGestureTrigger? = null
     private var candidateStartMs: Long = 0L
+    private var candidateFrameCount: Int = 0
+    private var lastCandidateFrameMs: Long = 0L
+    private var candidateAnchorWristX: Float = 0f
+    private var candidateAnchorWristY: Float = 0f
     private var latchedTrigger: HandGestureTrigger? = null
     private var latchedWasContinuous: Boolean = false
     private var lastContinuousRepeatMs: Long = 0L
@@ -176,9 +255,17 @@ class HandGestureDetector {
     private var pinchClosedSinceMs: Long = 0L
     private var pinchOutArmedUntilMs: Long = 0L
 
-    fun reset() {
+    private fun clearCandidate() {
         candidateTrigger = null
         candidateStartMs = 0L
+        candidateFrameCount = 0
+        lastCandidateFrameMs = 0L
+        candidateAnchorWristX = 0f
+        candidateAnchorWristY = 0f
+    }
+
+    fun reset() {
+        clearCandidate()
         latchedTrigger = null
         latchedWasContinuous = false
         lastContinuousRepeatMs = 0L
@@ -219,8 +306,7 @@ class HandGestureDetector {
     }
 
     fun onNoHand(timestampMs: Long): HandGestureDecision {
-        candidateTrigger = null
-        candidateStartMs = 0L
+        clearCandidate()
         noteLatchAbsence(timestampMs)
         resetPinchState()
         return HandGestureDecision(
@@ -228,6 +314,14 @@ class HandGestureDetector {
             inCooldown = timestampMs < cooldownUntilMs
         )
     }
+
+    private fun reject(
+        timestampMs: Long,
+        reason: HandGestureRejection,
+        detail: String?
+    ): HandGestureDecision = onNoHand(timestampMs).copy(rejection = reason, rejectionDetail = detail)
+
+    private fun fmt(value: Float): String = "%.2f".format(java.util.Locale.US, value)
 
     fun onLandmarks(
         sample: HandLandmarksSample,
@@ -238,7 +332,11 @@ class HandGestureDetector {
         isContinuousRepeatTrigger: (HandGestureTrigger) -> Boolean = { false }
     ): HandGestureDecision {
         if (sample.handednessConfidence < MIN_HANDEDNESS_CONFIDENCE) {
-            return onNoHand(sample.timestampMs)
+            return reject(
+                sample.timestampMs,
+                HandGestureRejection.LOW_HANDEDNESS,
+                "handedness=${fmt(sample.handednessConfidence)}<$MIN_HANDEDNESS_CONFIDENCE"
+            )
         }
 
         val imagePts = sample.imageLandmarks
@@ -246,21 +344,38 @@ class HandGestureDetector {
         if (imagePts.size >= LANDMARK_COUNT) {
             imagePalmScale = distance(imagePts[0], imagePts[9])
             if (imagePalmScale < MIN_IMAGE_PALM_SCALE) {
-                return onNoHand(sample.timestampMs)
+                return reject(
+                    sample.timestampMs,
+                    HandGestureRejection.HAND_TOO_FAR,
+                    "palmScale=${fmt(imagePalmScale)}<$MIN_IMAGE_PALM_SCALE"
+                )
             }
             var inBoundsCount = 0
             for (i in 0 until LANDMARK_COUNT) {
                 val p = imagePts[i]
-                if (p.x in 0.01f..0.99f && p.y in 0.01f..0.99f) {
+                if (p.x in EDGE_IN_BOUNDS_MIN..EDGE_IN_BOUNDS_MAX &&
+                    p.y in EDGE_IN_BOUNDS_MIN..EDGE_IN_BOUNDS_MAX
+                ) {
                     inBoundsCount++
                 }
             }
-            val knucklesClipped = imagePts[5].y > 0.96f ||
-                imagePts[9].y > 0.96f ||
-                imagePts[13].y > 0.96f ||
-                imagePts[17].y > 0.96f
-            if (inBoundsCount < MIN_IN_BOUNDS_LANDMARKS || knucklesClipped) {
-                return onNoHand(sample.timestampMs)
+            val knucklesClipped = imagePts[5].y > BOTTOM_CLIP_MAX_Y ||
+                imagePts[9].y > BOTTOM_CLIP_MAX_Y ||
+                imagePts[13].y > BOTTOM_CLIP_MAX_Y ||
+                imagePts[17].y > BOTTOM_CLIP_MAX_Y ||
+                imagePts[5].x < SIDE_CLIP_MIN_X || imagePts[5].x > SIDE_CLIP_MAX_X ||
+                imagePts[9].x < SIDE_CLIP_MIN_X || imagePts[9].x > SIDE_CLIP_MAX_X ||
+                imagePts[13].x < SIDE_CLIP_MIN_X || imagePts[13].x > SIDE_CLIP_MAX_X ||
+                imagePts[17].x < SIDE_CLIP_MIN_X || imagePts[17].x > SIDE_CLIP_MAX_X
+            if (inBoundsCount < MIN_IN_BOUNDS_LANDMARKS) {
+                return reject(
+                    sample.timestampMs,
+                    HandGestureRejection.HAND_OUT_OF_FRAME,
+                    "inBounds=$inBoundsCount<$MIN_IN_BOUNDS_LANDMARKS"
+                )
+            }
+            if (knucklesClipped) {
+                return reject(sample.timestampMs, HandGestureRejection.KNUCKLES_CLIPPED, null)
             }
         }
 
@@ -270,17 +385,25 @@ class HandGestureDetector {
             imagePts
         }
         if (pts.size < LANDMARK_COUNT) {
-            return onNoHand(sample.timestampMs)
+            return reject(
+                sample.timestampMs,
+                HandGestureRejection.MISSING_LANDMARKS,
+                "landmarks=${pts.size}<$LANDMARK_COUNT"
+            )
         }
 
         val nowMs = sample.timestampMs
         val palmScale = distance(pts[0], pts[9])
         if (palmScale < 1e-4f) {
-            return onNoHand(nowMs)
+            return reject(nowMs, HandGestureRejection.MISSING_LANDMARKS, "palmScale~0")
         }
         val palmAspect = distance(pts[5], pts[17]) / palmScale
         if (palmAspect < MIN_PALM_ASPECT_RATIO || palmAspect > MAX_PALM_ASPECT_RATIO) {
-            return onNoHand(nowMs)
+            return reject(
+                nowMs,
+                HandGestureRejection.PALM_ANGLE,
+                "palmAspect=${fmt(palmAspect)} outside $MIN_PALM_ASPECT_RATIO..$MAX_PALM_ASPECT_RATIO"
+            )
         }
 
         val signature = extractSignature(pts)
@@ -291,23 +414,28 @@ class HandGestureDetector {
         } else {
             pts to palmScale
         }
+        val liveOrientation = extractOrientation(uprightRef.first)
         val handUpright = (uprightRef.first[0].y - uprightRef.first[9].y) >= uprightRef.second * HAND_UPRIGHT_MIN_DY_RATIO
         val peaceUpright = handUpright &&
             (uprightRef.first[5].y - uprightRef.first[8].y) >= uprightRef.second * PEACE_UPRIGHT_MIN_DY_RATIO &&
             (uprightRef.first[9].y - uprightRef.first[12].y) >= uprightRef.second * PEACE_UPRIGHT_MIN_DY_RATIO
+        val thumbPointingUp = (uprightRef.first[2].y - uprightRef.first[4].y) >= uprightRef.second * THUMB_VERTICAL_MIN_DY_RATIO
+        val thumbPointingDown = (uprightRef.first[4].y - uprightRef.first[2].y) >= uprightRef.second * THUMB_VERTICAL_MIN_DY_RATIO
         val inCooldown = nowMs < cooldownUntilMs
 
         if (inCooldown) {
-            candidateTrigger = null
-            candidateStartMs = 0L
+            clearCandidate()
             resetPinchState()
             return HandGestureDecision(
+                rejection = HandGestureRejection.COOLDOWN,
+                rejectionDetail = "remainingMs=${cooldownUntilMs - nowMs}",
                 pinchRatio = pinchRatio,
                 neuralLabel = sample.neuralGestureName,
                 neuralConfidence = sample.neuralConfidence,
                 isLatched = latchedTrigger != null,
                 inCooldown = true,
-                liveSignature = signature
+                liveSignature = signature,
+                liveOrientation = liveOrientation
             )
         }
 
@@ -327,8 +455,7 @@ class HandGestureDetector {
                 wantPinchOut = wantPinchOut
             )
             if (pinchTrigger != null) {
-                candidateTrigger = null
-                candidateStartMs = 0L
+                clearCandidate()
                 latchedTrigger = null
                 latchedWasContinuous = false
                 lastContinuousRepeatMs = 0L
@@ -344,7 +471,8 @@ class HandGestureDetector {
                     neuralConfidence = sample.neuralConfidence,
                     isLatched = false,
                     inCooldown = true,
-                    liveSignature = signature
+                    liveSignature = signature,
+                    liveOrientation = liveOrientation
                 )
             }
         } else {
@@ -357,7 +485,10 @@ class HandGestureDetector {
             indexMiddleTipRatio = indexMiddleTipRatio,
             handUpright = handUpright,
             peaceUpright = peaceUpright,
+            thumbPointingUp = thumbPointingUp,
+            thumbPointingDown = thumbPointingDown,
             signature = signature,
+            liveOrientation = liveOrientation,
             neuralName = sample.neuralGestureName,
             neuralConfidence = sample.neuralConfidence,
             enabledBuiltIns = enabledBuiltIns,
@@ -366,15 +497,22 @@ class HandGestureDetector {
         )
 
         if (staticMatch == null) {
-            candidateTrigger = null
-            candidateStartMs = 0L
+            clearCandidate()
             noteLatchAbsence(nowMs)
             return HandGestureDecision(
+                rejection = if (handUpright) {
+                    HandGestureRejection.NO_POSE_MATCH
+                } else {
+                    HandGestureRejection.NOT_UPRIGHT
+                },
+                rejectionDetail = "neural=${sample.neuralGestureName}/${fmt(sample.neuralConfidence)}, " +
+                    "pinch=${fmt(pinchRatio)}",
                 pinchRatio = pinchRatio,
                 neuralLabel = sample.neuralGestureName,
                 neuralConfidence = sample.neuralConfidence,
                 isLatched = latchedTrigger != null,
-                liveSignature = signature
+                liveSignature = signature,
+                liveOrientation = liveOrientation
             )
         }
 
@@ -403,7 +541,8 @@ class HandGestureDetector {
                             neuralConfidence = sample.neuralConfidence,
                             isLatched = true,
                             isContinuousRepeat = true,
-                            liveSignature = signature
+                            liveSignature = signature,
+                            liveOrientation = liveOrientation
                         )
                     }
                 }
@@ -414,7 +553,8 @@ class HandGestureDetector {
                     neuralLabel = sample.neuralGestureName,
                     neuralConfidence = sample.neuralConfidence,
                     isLatched = true,
-                    liveSignature = signature
+                    liveSignature = signature,
+                    liveOrientation = liveOrientation
                 )
             }
             latchedTrigger = null
@@ -427,30 +567,64 @@ class HandGestureDetector {
             noteLatchAbsence(nowMs)
         }
 
-        if (candidateTrigger != staticMatch) {
+        val wristX = uprightRef.first[0].x
+        val wristY = uprightRef.first[0].y
+        val maxWristDrift = uprightRef.second * MAX_HOLD_WRIST_DRIFT_RATIO
+        val wristDrift = if (candidateFrameCount > 0) {
+            val dx = wristX - candidateAnchorWristX
+            val dy = wristY - candidateAnchorWristY
+            sqrt(dx * dx + dy * dy)
+        } else {
+            0f
+        }
+        val frameGapTooLarge = lastCandidateFrameMs > 0L && (nowMs - lastCandidateFrameMs) > MAX_CANDIDATE_FRAME_GAP_MS
+
+        if (candidateTrigger != staticMatch || frameGapTooLarge || wristDrift > maxWristDrift) {
+            // Only a reset of the same pose is a rejection; switching to a new pose is a fresh start.
+            val resetReason = when {
+                candidateTrigger != staticMatch -> null
+                frameGapTooLarge -> HandGestureRejection.HOLD_RESET_GAP
+                else -> HandGestureRejection.HOLD_RESET_MOVED
+            }
+            val resetDetail = when (resetReason) {
+                HandGestureRejection.HOLD_RESET_GAP -> "gapMs=${nowMs - lastCandidateFrameMs}>$MAX_CANDIDATE_FRAME_GAP_MS"
+                HandGestureRejection.HOLD_RESET_MOVED -> "drift=${fmt(wristDrift)}>${fmt(maxWristDrift)}"
+                else -> null
+            }
             candidateTrigger = staticMatch
             candidateStartMs = nowMs
+            candidateFrameCount = 1
+            lastCandidateFrameMs = nowMs
+            candidateAnchorWristX = wristX
+            candidateAnchorWristY = wristY
             return HandGestureDecision(
+                rejection = resetReason,
+                rejectionDetail = resetDetail,
                 detectedCandidate = staticMatch,
                 holdProgress = 0f,
                 pinchRatio = pinchRatio,
                 neuralLabel = sample.neuralGestureName,
                 neuralConfidence = sample.neuralConfidence,
-                liveSignature = signature
+                liveSignature = signature,
+                liveOrientation = liveOrientation
             )
         }
 
+        candidateFrameCount++
+        lastCandidateFrameMs = nowMs
+
         val heldMs = (nowMs - candidateStartMs).coerceAtLeast(0L)
-        val progress = if (sensitivity.holdConfirmMs <= 0L) {
+        val timeProgress = if (sensitivity.holdConfirmMs <= 0L) {
             1f
         } else {
             (heldMs.toFloat() / sensitivity.holdConfirmMs.toFloat()).coerceIn(0f, 1f)
         }
+        val frameProgress = (candidateFrameCount.toFloat() / MIN_HOLD_CONFIRM_FRAMES.toFloat()).coerceIn(0f, 1f)
+        val progress = minOf(timeProgress, frameProgress)
 
-        if (heldMs >= sensitivity.holdConfirmMs) {
+        if (heldMs >= sensitivity.holdConfirmMs && candidateFrameCount >= MIN_HOLD_CONFIRM_FRAMES) {
             val continuous = !allowDisabledInCalibration && isContinuousRepeatTrigger(staticMatch)
-            candidateTrigger = null
-            candidateStartMs = 0L
+            clearCandidate()
             latchedTrigger = staticMatch
             latchedWasContinuous = continuous
             lastContinuousRepeatMs = if (continuous) nowMs else 0L
@@ -466,17 +640,19 @@ class HandGestureDetector {
                 neuralConfidence = sample.neuralConfidence,
                 isLatched = true,
                 inCooldown = !continuous,
-                liveSignature = signature
+                liveSignature = signature,
+                liveOrientation = liveOrientation
             )
         }
 
         return HandGestureDecision(
             detectedCandidate = staticMatch,
-            holdProgress = progress,
+            holdProgress = progress.coerceAtMost(0.99f),
             pinchRatio = pinchRatio,
             neuralLabel = sample.neuralGestureName,
             neuralConfidence = sample.neuralConfidence,
-            liveSignature = signature
+            liveSignature = signature,
+            liveOrientation = liveOrientation
         )
     }
 
@@ -545,19 +721,33 @@ class HandGestureDetector {
         indexMiddleTipRatio: Float,
         handUpright: Boolean,
         peaceUpright: Boolean,
+        thumbPointingUp: Boolean,
+        thumbPointingDown: Boolean,
         signature: List<Float>?,
+        liveOrientation: Pair<Float, Float>?,
         neuralName: String?,
         neuralConfidence: Float,
         enabledBuiltIns: Set<HandGesture>,
         customPoses: List<CustomHandPose>,
         allowDisabledInCalibration: Boolean
     ): HandGestureTrigger? {
-        // 1. User-recorded custom hand poses take priority when cleanly matched
+        // 1. User-recorded custom hand poses take priority when signature AND orientation cleanly match
         if (signature != null && customPoses.isNotEmpty()) {
             var bestPose: CustomHandPose? = null
             var bestMae = CUSTOM_POSE_MAX_MAE
             for (pose in customPoses) {
                 if (!allowDisabledInCalibration && pose.action == SwitchAction.NONE) continue
+                val orientationMatches = if (pose.orientationDx != null && pose.orientationDy != null) {
+                    liveOrientation != null &&
+                        orientationCosine(liveOrientation, pose.orientationDx to pose.orientationDy) >=
+                        CUSTOM_POSE_MIN_ORIENTATION_COS
+                } else {
+                    // Legacy saved poses without orientation require an intentionally upright hand
+                    handUpright
+                }
+                if (!orientationMatches) continue
+                val maxDiff = signatureMaxDiff(signature, pose.signature)
+                if (maxDiff > CUSTOM_POSE_MAX_FEATURE_DIFF) continue
                 val mae = signatureMae(signature, pose.signature)
                 if (mae <= bestMae) {
                     bestMae = mae
@@ -569,29 +759,48 @@ class HandGestureDetector {
             }
         }
 
-        // Built-in static poses require an intentionally raised upright hand (knuckles above wrist)
+        val strongNeural = neuralConfidence >= NEURAL_CONFIDENCE_MIN
+
+        // 2. Native MediaPipe Thumb Up / Thumb Down (fist is naturally horizontal, so evaluated before handUpright)
+        val isThumbUp = strongNeural &&
+            neuralName == "Thumb_Up" &&
+            fingerState.allFourCurled &&
+            fingerState.thumbExt &&
+            thumbPointingUp
+        if (isThumbUp && (allowDisabledInCalibration || HandGesture.THUMB_UP in enabledBuiltIns)) {
+            return HandGestureTrigger.BuiltIn(HandGesture.THUMB_UP)
+        }
+
+        val isThumbDown = strongNeural &&
+            neuralName == "Thumb_Down" &&
+            fingerState.allFourCurled &&
+            fingerState.thumbExt &&
+            thumbPointingDown
+        if (isThumbDown && (allowDisabledInCalibration || HandGesture.THUMB_DOWN in enabledBuiltIns)) {
+            return HandGestureTrigger.BuiltIn(HandGesture.THUMB_DOWN)
+        }
+
+        // Remaining built-in static poses require an intentionally raised upright hand (knuckles above wrist)
         // so sideways/downward phone-grip hands or hands resting on a chin/pillow never false-trigger
         if (!handUpright) {
             return null
         }
 
-        // 2. Check 3-Finger Sign before neural Open_Palm/Victory since canned model has no 3-finger class
+        // 3. Check 3-Finger Sign before neural Open_Palm/Victory since canned model has no 3-finger class
         val isThreeFinger = (fingerState.indexExt && fingerState.middleExt && fingerState.ringExt && fingerState.pinkyCurled) ||
             (fingerState.thumbExt && fingerState.indexExt && fingerState.middleExt && fingerState.ringCurled && fingerState.pinkyCurled)
         if (isThreeFinger && (allowDisabledInCalibration || HandGesture.THREE_FINGER in enabledBuiltIns)) {
             return HandGestureTrigger.BuiltIn(HandGesture.THREE_FINGER)
         }
 
-        val strongNeural = neuralConfidence >= NEURAL_CONFIDENCE_MIN
-
-        // 3. Palm Open (Neural Open_Palm verified by >= 4 extended fingers, OR all 5 fingers extended)
+        // 4. Palm Open (Neural Open_Palm verified by >= 4 extended fingers, OR all 5 fingers extended)
         val isPalmOpen = (strongNeural && neuralName == "Open_Palm" && fingerState.extendedFourCount >= 4) ||
             (fingerState.thumbExt && fingerState.indexExt && fingerState.middleExt && fingerState.ringExt && fingerState.pinkyExt)
         if (isPalmOpen && (allowDisabledInCalibration || HandGesture.PALM_OPEN in enabledBuiltIns)) {
             return HandGestureTrigger.BuiltIn(HandGesture.PALM_OPEN)
         }
 
-        // 4. Peace Sign: require upright index + middle fingers in a clear V with ring & pinky curled
+        // 5. Peace Sign: require upright index + middle fingers in a clear V with ring & pinky curled
         //    so sideways/downward phone-grip fingers or relaxed parallel fingers never false-trigger
         val neuralPeace = neuralConfidence >= PEACE_NEURAL_CONFIDENCE_MIN &&
             neuralName == "Victory" &&
@@ -613,10 +822,12 @@ class HandGestureDetector {
             return HandGestureTrigger.BuiltIn(HandGesture.PEACE_SIGN)
         }
 
-        // 5. Closed Palm / Fist: require tight curled fingers + tucked thumb (even with neural Closed_Fist)
-        //    so loose relaxed hands never trigger accidental swipe-back
-        val isClosedPalm = (strongNeural && neuralName == "Closed_Fist" && fingerState.allFourCurled && !fingerState.thumbExt) ||
-            (fingerState.allFourTightlyCurled && !fingerState.thumbExt)
+        // 6. Closed Palm / Fist: require MediaPipe Closed_Fist neural confirmation + curled fingers + tucked thumb
+        //    so gripping/resting curled hands with neural=None never trigger accidental swipe-backs
+        val isClosedPalm = strongNeural &&
+            neuralName == "Closed_Fist" &&
+            fingerState.allFourCurled &&
+            !fingerState.thumbExt
         if (isClosedPalm && (allowDisabledInCalibration || HandGesture.CLOSED_PALM in enabledBuiltIns)) {
             return HandGestureTrigger.BuiltIn(HandGesture.CLOSED_PALM)
         }

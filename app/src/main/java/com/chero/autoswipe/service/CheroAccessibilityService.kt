@@ -3,6 +3,7 @@ package com.chero.autoswipe.service
 import android.accessibilityservice.AccessibilityButtonController
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ComponentCallbacks2
 import android.content.Context
@@ -42,6 +43,7 @@ import com.chero.autoswipe.engine.AdCountdownStateMachine
 import com.chero.autoswipe.engine.AutoHeatmapAnalyzer
 import com.chero.autoswipe.engine.EngineAction
 import com.chero.autoswipe.engine.EngineDecision
+import com.chero.autoswipe.engine.HandCameraRetryPolicy
 import com.chero.autoswipe.engine.HandGestureTrigger
 import com.chero.autoswipe.engine.HandGestureWakePolicy
 import com.chero.autoswipe.engine.HardwareKeyController
@@ -70,6 +72,7 @@ class CheroAccessibilityService : AccessibilityService() {
         private const val TAG = "Chero"
         private const val EVENT_DEBOUNCE_MS = 280L
         private const val ACTIVE_HEARTBEAT_MS = 650L
+        private const val HAND_POST_TOUCH_SUPPRESS_MS = 1_800L
 
         @Volatile
         private var instance: CheroAccessibilityService? = null
@@ -141,6 +144,12 @@ class CheroAccessibilityService : AccessibilityService() {
     private var hardwareKeyLongPressJob: Job? = null
     private var handGestureStopDebounceJob: Job? = null
     private var handGestureWakeSleepJob: Job? = null
+
+    // Hand-gesture camera health (main thread only): retry backoff and the last problem shown to the user
+    private val handCameraRetryPolicy = HandCameraRetryPolicy()
+    private var handGestureRetryJob: Job? = null
+    private var lastReportedHandProblem: String? = null
+    private var keyguardManager: KeyguardManager? = null
     private var pocketCoverJob: Job? = null
     private var pocketSensorManager: SensorManager? = null
     private var pocketProximitySensor: Sensor? = null
@@ -170,6 +179,15 @@ class CheroAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastUserTapMs: Long = 0L
+
+    @Volatile
+    private var lastUserTouchInteractionMs: Long = 0L
+
+    @Volatile
+    private var acceptedContinuousTrigger: HandGestureTrigger? = null
+
+    @Volatile
+    private var acceptedContinuousLastMs: Long = 0L
 
     @Volatile
     private var lastSelfGestureMs: Long = 0L
@@ -205,7 +223,10 @@ class CheroAccessibilityService : AccessibilityService() {
                     ocrScanner.releaseModel()
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    // SCREEN_ON usually lands on the lock screen; the camera, wave and key paths
+                    // check isKeyguardLockedNow() and start for real on USER_PRESENT (unlock)
                     isScreenInteractive = true
+                    resetHandCameraBackoff()
                     syncProximityWaveListener()
                     syncHeadMotionTracker()
                     syncHandGestureTracker()
@@ -223,6 +244,7 @@ class CheroAccessibilityService : AccessibilityService() {
 
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
         isScreenInteractive = pm?.isInteractive ?: true
+        keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         knownImePackages = loadEnabledImePackages()
         registerScreenReceiver()
@@ -319,6 +341,7 @@ class CheroAccessibilityService : AccessibilityService() {
             onGestureTriggered = { trigger ->
                 handleHandGestureTrigger(trigger, isContinuousRepeat = false)
             },
+            onStatusChanged = { status -> onHandGestureStatus(status) },
             onContinuousGestureStep = { trigger ->
                 handleHandGestureTrigger(trigger, isContinuousRepeat = true)
             }
@@ -480,6 +503,8 @@ class CheroAccessibilityService : AccessibilityService() {
             if (resolvedPkg != previousPkg) {
                 cancelHardwareKeyLongPress()
                 hardwareKeyController.reset()
+                // A different app may have released the front camera, so retry it right away
+                resetHandCameraBackoff()
             }
             if (settings.proximityWaveEnabled || settings.hardwareKeysEnabled || settings.headMotionEnabled || settings.handGestureEnabled) {
                 isKeyboardVisibleNow = detectKeyboardVisibleNow()
@@ -506,7 +531,11 @@ class CheroAccessibilityService : AccessibilityService() {
         if (!isFromSelfGesture && pkg != packageName) {
             if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED) {
                 lastUserTapMs = now
+                lastUserTouchInteractionMs = now
+                acceptedContinuousTrigger = null
             } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+                lastUserTouchInteractionMs = now
+                acceptedContinuousTrigger = null
                 pendingUserScroll.set(true)
                 // The user moved on by themselves, so "go back one video" no longer means what it says
                 if (UndoSwipePolicy.shouldInvalidateOnUserScroll(undoCandidate, now)) {
@@ -551,7 +580,8 @@ class CheroAccessibilityService : AccessibilityService() {
 
         val activePkg = lastKnownPackage
         val inOwnApp = activePkg == packageName
-        val inTargetApp = !inOwnApp && isPackageTargeted(activePkg, settings)
+        // On the lock screen the last app is still remembered, but keys must work normally there
+        val inTargetApp = !inOwnApp && isPackageTargeted(activePkg, settings) && !isKeyguardLockedNow()
         val keyboardOpen = if (inTargetApp) {
             detectKeyboardVisibleNow().also { isKeyboardVisibleNow = it }
         } else {
@@ -613,6 +643,8 @@ class CheroAccessibilityService : AccessibilityService() {
         handGestureStopDebounceJob = null
         handGestureWakeSleepJob?.cancel()
         handGestureWakeSleepJob = null
+        handGestureRetryJob?.cancel()
+        handGestureRetryJob = null
         handGestureWakePolicy.sleep()
         setPocketGuardActive(false)
         handGestureTracker?.stop()
@@ -1231,15 +1263,30 @@ class CheroAccessibilityService : AccessibilityService() {
         val pkg = lastKnownPackage
         if (!isScreenInteractive || !settings.proximityWaveEnabled) return false
         if (pkg == packageName || !isPackageTargeted(pkg, settings)) return false
+        if (isKeyguardLockedNow()) return false
         val keyboardOpen = detectKeyboardVisibleNow()
         isKeyboardVisibleNow = keyboardOpen
         return !keyboardOpen
     }
 
+    /**
+     * Whether camera / proximity hands-free input may run for [pkg]. Never on the lock screen:
+     * the lock screen belongs to System UI, which [ForegroundAppTracker] ignores, so [pkg] can
+     * still name the video app that was open before the screen went off.
+     */
     private fun isCameraEligibleApp(pkg: String, settings: CheroSettings): Boolean {
         if (pkg.isEmpty() || pkg == packageName) return false
         if (ForegroundAppTracker.isNonVideoSystemOrLauncherPackage(pkg)) return false
-        return isPackageTargeted(pkg, settings)
+        if (!isPackageTargeted(pkg, settings)) return false
+        return !isKeyguardLockedNow()
+    }
+
+    private fun isKeyguardLockedNow(): Boolean {
+        return try {
+            keyguardManager?.isKeyguardLocked == true
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     private fun shouldUseProximityAsHandWake(settings: CheroSettings): Boolean {
@@ -1256,10 +1303,16 @@ class CheroAccessibilityService : AccessibilityService() {
         val settings = CheroRepository.settings.value
         if (!settings.handGestureEnabled) return
         val pkg = lastKnownPackage
+        if (isScreenInteractive && isKeyguardLockedNow()) {
+            overlayManager?.showToast("Unlock your phone to use hand gestures")
+            return
+        }
         if (!isScreenInteractive || !isCameraEligibleApp(pkg, settings)) {
             overlayManager?.showToast("Open a target video app to use hand gestures")
             return
         }
+        // The user asked for the camera just now, so try it at once even after recent failures
+        resetHandCameraBackoff()
         val durationMs = handGestureWakePolicy.wake(SystemClock.elapsedRealtime())
         SwipeGestureExecutor.triggerHoldReadyCue(this, settings)
         CheroRepository.appendLog("Hand-gesture camera woke for 8s via $source")
@@ -1359,6 +1412,8 @@ class CheroAccessibilityService : AccessibilityService() {
         val pkg = lastKnownPackage
         if (!isScreenInteractive || !settings.handGestureEnabled) return false
         if (!isCameraEligibleApp(pkg, settings)) return false
+        val sinceTouchMs = System.currentTimeMillis() - lastUserTouchInteractionMs
+        if (sinceTouchMs in 0L until HAND_POST_TOUCH_SUPPRESS_MS) return false
         val keyboardOpen = detectKeyboardVisibleNow()
         isKeyboardVisibleNow = keyboardOpen
         return !keyboardOpen
@@ -1372,6 +1427,8 @@ class CheroAccessibilityService : AccessibilityService() {
                 HandGesture.PEACE_SIGN -> settings.handPeaceSignAction
                 HandGesture.THREE_FINGER -> settings.handThreeFingerAction
                 HandGesture.CLOSED_PALM -> settings.handClosedPalmAction
+                HandGesture.THUMB_UP -> settings.handThumbUpAction
+                HandGesture.THUMB_DOWN -> settings.handThumbDownAction
                 HandGesture.PINCH_IN -> settings.handPinchInAction
                 HandGesture.PINCH_OUT -> settings.handPinchOutAction
             }
@@ -1379,11 +1436,32 @@ class CheroAccessibilityService : AccessibilityService() {
 
     private fun handleHandGestureTrigger(trigger: HandGestureTrigger, isContinuousRepeat: Boolean) {
         val currentSettings = CheroRepository.settings.value
-        if (!canHandleHandGestureAction(currentSettings)) return
+        val nowMs = SystemClock.elapsedRealtime()
+        if (!canHandleHandGestureAction(currentSettings)) {
+            if (!isContinuousRepeat) {
+                acceptedContinuousTrigger = null
+            }
+            return
+        }
         val action = resolveHandGestureAction(trigger, currentSettings)
         if (action == SwitchAction.NONE) return
+        if (isContinuousRepeat) {
+            // Never let a continuous repeat slip through if its initial press was suppressed (e.g. post-touch)
+            if (acceptedContinuousTrigger != trigger || (nowMs - acceptedContinuousLastMs) !in 0L..1_500L) {
+                return
+            }
+            acceptedContinuousLastMs = nowMs
+        } else {
+            val isVolumeAction = action == SwitchAction.VOLUME_UP || action == SwitchAction.VOLUME_DOWN
+            acceptedContinuousTrigger = if (isVolumeAction && currentSettings.handVolumeHoldContinuous) {
+                trigger
+            } else {
+                null
+            }
+            acceptedContinuousLastMs = nowMs
+        }
         if (currentSettings.handGestureOnDemandWake) {
-            val extendedMs = handGestureWakePolicy.extendAfterGesture(SystemClock.elapsedRealtime())
+            val extendedMs = handGestureWakePolicy.extendAfterGesture(nowMs)
             if (extendedMs > 0L) {
                 scheduleHandGestureWakeSleep(extendedMs)
             }
@@ -1400,11 +1478,13 @@ class CheroAccessibilityService : AccessibilityService() {
     }
 
     private fun enabledHandGesturesFor(settings: CheroSettings): Set<HandGesture> {
-        val set = LinkedHashSet<HandGesture>(6)
+        val set = LinkedHashSet<HandGesture>(8)
         if (settings.handPalmOpenAction != SwitchAction.NONE) set.add(HandGesture.PALM_OPEN)
         if (settings.handPeaceSignAction != SwitchAction.NONE) set.add(HandGesture.PEACE_SIGN)
         if (settings.handThreeFingerAction != SwitchAction.NONE) set.add(HandGesture.THREE_FINGER)
         if (settings.handClosedPalmAction != SwitchAction.NONE) set.add(HandGesture.CLOSED_PALM)
+        if (settings.handThumbUpAction != SwitchAction.NONE) set.add(HandGesture.THUMB_UP)
+        if (settings.handThumbDownAction != SwitchAction.NONE) set.add(HandGesture.THUMB_DOWN)
         if (settings.handPinchInAction != SwitchAction.NONE) set.add(HandGesture.PINCH_IN)
         if (settings.handPinchOutAction != SwitchAction.NONE) set.add(HandGesture.PINCH_OUT)
         return set
@@ -1412,12 +1492,14 @@ class CheroAccessibilityService : AccessibilityService() {
 
     private fun continuousVolumeBuiltInsFor(settings: CheroSettings): Set<HandGesture> {
         if (!settings.handVolumeHoldContinuous) return emptySet()
-        val set = LinkedHashSet<HandGesture>(4)
+        val set = LinkedHashSet<HandGesture>(6)
         fun isVol(action: SwitchAction) = action == SwitchAction.VOLUME_UP || action == SwitchAction.VOLUME_DOWN
         if (isVol(settings.handPalmOpenAction)) set.add(HandGesture.PALM_OPEN)
         if (isVol(settings.handPeaceSignAction)) set.add(HandGesture.PEACE_SIGN)
         if (isVol(settings.handThreeFingerAction)) set.add(HandGesture.THREE_FINGER)
         if (isVol(settings.handClosedPalmAction)) set.add(HandGesture.CLOSED_PALM)
+        if (isVol(settings.handThumbUpAction)) set.add(HandGesture.THUMB_UP)
+        if (isVol(settings.handThumbDownAction)) set.add(HandGesture.THUMB_DOWN)
         return set
     }
 
@@ -1498,12 +1580,18 @@ class CheroAccessibilityService : AccessibilityService() {
 
             val onDemandAllowed = !settings.handGestureOnDemandWake ||
                 handGestureWakePolicy.isAwake(SystemClock.elapsedRealtime())
-            val shouldTrack = settings.handGestureEnabled &&
+            val wantsTracking = settings.handGestureEnabled &&
                 onDemandAllowed &&
                 !isPocketCovered &&
                 (enabledBuiltIns.isNotEmpty() || hasCustomActive) &&
                 isScreenInteractive &&
                 isCameraEligibleApp(pkg, settings)
+            // After a failed start, wait out the backoff (a retry is scheduled) instead of reloading
+            // the model on every scan; a session that is already running is left alone. While
+            // waiting, the tracker is not running, so none of the stop branches below do anything.
+            val shouldTrack = wantsTracking &&
+                (handGestureTracker?.isRunning() == true ||
+                    handCameraRetryPolicy.canStart(SystemClock.elapsedRealtime()))
             if (shouldTrack) {
                 val continuousBuiltIns = continuousVolumeBuiltInsFor(settings)
                 handGestureStopDebounceJob?.cancel()
@@ -1525,14 +1613,15 @@ class CheroAccessibilityService : AccessibilityService() {
                 )
             } else if (!settings.handGestureEnabled ||
                 !isScreenInteractive ||
+                isKeyguardLockedNow() ||
                 isPocketCovered ||
                 pkg == packageName ||
                 (settings.handGestureOnDemandWake && !handGestureWakePolicy.isAwake(SystemClock.elapsedRealtime()))
             ) {
-                // Immediately release camera when disabled, screen off, opening Chero, or wake window ended
+                // Immediately release camera when disabled, screen off or locked, opening Chero, or wake window ended
                 handGestureStopDebounceJob?.cancel()
                 handGestureStopDebounceJob = null
-                if (!settings.handGestureEnabled || !isScreenInteractive || pkg == packageName) {
+                if (!settings.handGestureEnabled || !isScreenInteractive || isKeyguardLockedNow() || pkg == packageName) {
                     handGestureWakeSleepJob?.cancel()
                     handGestureWakeSleepJob = null
                     handGestureWakePolicy.sleep()
@@ -1552,6 +1641,51 @@ class CheroAccessibilityService : AccessibilityService() {
                 }
             }
         }
+    }
+
+    /**
+     * Status from the background hand tracker (main thread). Problems are logged and shown once
+     * each, so the user learns why gestures stopped instead of them silently doing nothing. A
+     * failed start also schedules a backed-off retry.
+     */
+    private fun onHandGestureStatus(status: HandGestureStatus) {
+        val reason = status.unavailableReason
+        if (reason == null) {
+            if (status.active) {
+                // Camera is streaming again
+                handCameraRetryPolicy.reset()
+                handGestureRetryJob?.cancel()
+                handGestureRetryJob = null
+                lastReportedHandProblem = null
+            }
+            return
+        }
+
+        if (!status.active) {
+            val retryInMs = handCameraRetryPolicy.onFailure(SystemClock.elapsedRealtime())
+            handGestureRetryJob?.cancel()
+            handGestureRetryJob = mainScope.launch {
+                delay(retryInMs)
+                handGestureRetryJob = null
+                syncHandGestureTracker()
+            }
+        }
+
+        if (reason != lastReportedHandProblem) {
+            lastReportedHandProblem = reason
+            CheroRepository.appendLog("Hand gestures not working: $reason")
+            if (isScreenInteractive) {
+                overlayManager?.showToast("Hand gestures: $reason")
+            }
+        }
+    }
+
+    /** Lets the next sync start the camera at once and report a repeat problem again. */
+    private fun resetHandCameraBackoff() {
+        handCameraRetryPolicy.reset()
+        handGestureRetryJob?.cancel()
+        handGestureRetryJob = null
+        lastReportedHandProblem = null
     }
 
     private fun launchPreferredTargetApp() {
@@ -1732,32 +1866,54 @@ class CheroAccessibilityService : AccessibilityService() {
             SwitchAction.PLAY_PAUSE_VIDEO -> performSwitchPlayPause(sourceDesc)
             SwitchAction.VOLUME_UP -> {
                 val settings = CheroRepository.settings.value
-                try {
-                    audioManager?.adjustStreamVolume(
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.ADJUST_RAISE,
-                        AudioManager.FLAG_SHOW_UI
-                    )
+                val am = audioManager
+                val atMax = try {
+                    am != null &&
+                        am.getStreamVolume(AudioManager.STREAM_MUSIC) >= am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                 } catch (_: Throwable) {
+                    false
                 }
-                if (!quietRepeat) {
-                    SwipeGestureExecutor.triggerHoldReadyCue(this, settings)
-                    CheroRepository.appendLog("Volume up via $sourceDesc")
+                if (!atMax) {
+                    try {
+                        am?.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_RAISE,
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                    } catch (_: Throwable) {
+                    }
+                    if (!quietRepeat) {
+                        SwipeGestureExecutor.triggerHoldReadyCue(this, settings)
+                        CheroRepository.appendLog("Volume up via $sourceDesc")
+                    }
                 }
             }
             SwitchAction.VOLUME_DOWN -> {
                 val settings = CheroRepository.settings.value
-                try {
-                    audioManager?.adjustStreamVolume(
-                        AudioManager.STREAM_MUSIC,
-                        AudioManager.ADJUST_LOWER,
-                        AudioManager.FLAG_SHOW_UI
-                    )
+                val am = audioManager
+                val atMin = try {
+                    val minVol = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        am?.getStreamMinVolume(AudioManager.STREAM_MUSIC) ?: 0
+                    } else {
+                        0
+                    }
+                    am != null && am.getStreamVolume(AudioManager.STREAM_MUSIC) <= minVol
                 } catch (_: Throwable) {
+                    false
                 }
-                if (!quietRepeat) {
-                    SwipeGestureExecutor.triggerHoldReadyCue(this, settings)
-                    CheroRepository.appendLog("Volume down via $sourceDesc")
+                if (!atMin) {
+                    try {
+                        am?.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_LOWER,
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                    } catch (_: Throwable) {
+                    }
+                    if (!quietRepeat) {
+                        SwipeGestureExecutor.triggerHoldReadyCue(this, settings)
+                        CheroRepository.appendLog("Volume down via $sourceDesc")
+                    }
                 }
             }
             SwitchAction.TOGGLE_MUTE -> {

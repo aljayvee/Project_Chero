@@ -8,7 +8,7 @@ import org.junit.Test
 class OnboardingStateTest {
 
     @Test
-    fun `initialStage routes fresh, upgrading, and returning users correctly`() {
+    fun `initialStage routes directly to setup after legal consent without forcing tour`() {
         assertEquals(
             OnboardingStage.LegalConsent,
             OnboardingTour.initialStage(hasAcceptedLegalTerms = false, hasCompletedOnboarding = false)
@@ -18,7 +18,7 @@ class OnboardingStateTest {
             OnboardingTour.initialStage(hasAcceptedLegalTerms = false, hasCompletedOnboarding = true)
         )
         assertEquals(
-            OnboardingStage.Welcome,
+            OnboardingStage.Inactive,
             OnboardingTour.initialStage(hasAcceptedLegalTerms = true, hasCompletedOnboarding = false)
         )
         assertEquals(
@@ -28,15 +28,26 @@ class OnboardingStateTest {
     }
 
     @Test
-    fun `afterLegalAccepted continues to Welcome for new users and Home for existing users`() {
+    fun `afterLegalAccepted goes straight to Home setup for both new and returning users`() {
         assertEquals(
-            OnboardingStage.Welcome,
+            OnboardingStage.Inactive,
             OnboardingTour.afterLegalAccepted(hasCompletedOnboarding = false)
         )
         assertEquals(
             OnboardingStage.Inactive,
             OnboardingTour.afterLegalAccepted(hasCompletedOnboarding = true)
         )
+    }
+
+    @Test
+    fun `stepsFor hides Home options step while service is disconnected`() {
+        val setupSteps = OnboardingTour.stepsFor(serviceConnected = false)
+        assertEquals(4, setupSteps.size)
+        assertFalse(setupSteps.any { it.target == OnboardingTarget.HOME_OPTIONS })
+
+        val activeSteps = OnboardingTour.stepsFor(serviceConnected = true)
+        assertEquals(5, activeSteps.size)
+        assertTrue(activeSteps.any { it.target == OnboardingTarget.HOME_OPTIONS })
     }
 
     @Test
@@ -59,10 +70,9 @@ class OnboardingStateTest {
     }
 
     @Test
-    fun `next advances through legal consent, welcome, and all 5 steps then becomes inactive`() {
-        var stage: OnboardingStage = OnboardingStage.LegalConsent
-        stage = OnboardingTour.next(stage)
-        assertEquals(OnboardingStage.Welcome, stage)
+    fun `next advances through manual welcome and all 5 steps then becomes inactive`() {
+        assertEquals(OnboardingStage.Inactive, OnboardingTour.next(OnboardingStage.LegalConsent))
+        var stage: OnboardingStage = OnboardingStage.Welcome
         stage = OnboardingTour.next(stage)
         assertEquals(OnboardingStage.TourStep(0), stage)
         stage = OnboardingTour.next(stage)

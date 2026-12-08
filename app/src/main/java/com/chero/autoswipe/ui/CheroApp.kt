@@ -111,6 +111,7 @@ fun CheroApp() {
     val sleepTimerEndsAtMs by CheroRepository.sleepTimerEndsAtMs.collectAsState()
     val sleepTimerPresetMinutes by CheroRepository.sleepTimerPresetMinutes.collectAsState()
     val hasCompletedOnboarding by CheroRepository.hasCompletedOnboarding.collectAsState()
+    val hasOpenedAppPermissions by CheroRepository.hasOpenedAppPermissions.collectAsState()
     val hasAcceptedLegalTerms by CheroRepository.hasAcceptedLegalTerms.collectAsState()
     val acceptedLegalVersion by CheroRepository.acceptedLegalVersion.collectAsState()
 
@@ -156,10 +157,14 @@ fun CheroApp() {
         }
     }
 
+    val activeTourSteps = remember(runtime.serviceConnected) {
+        OnboardingTour.stepsFor(runtime.serviceConnected)
+    }
+
     // Synchronize tab, segment, and scroll position as the user steps through the tour
-    LaunchedEffect(onboardingStage) {
+    LaunchedEffect(onboardingStage, activeTourSteps) {
         val step = (onboardingStage as? OnboardingStage.TourStep)?.let {
-            OnboardingTour.steps.getOrNull(it.index)
+            activeTourSteps.getOrNull(it.index)
         } ?: return@LaunchedEffect
 
         settingsPage = null
@@ -169,13 +174,10 @@ fun CheroApp() {
 
         when (step.target) {
             OnboardingTarget.HOME_STATUS -> homeListState.animateScrollToItem(0)
-            OnboardingTarget.HOME_OPTIONS -> {
-                val optionsItemIndex = if (!runtime.serviceConnected) 4 else 3
-                homeListState.animateScrollToItem(optionsItemIndex)
-            }
+            OnboardingTarget.HOME_OPTIONS -> homeListState.animateScrollToItem(2)
             OnboardingTarget.RULES_TEACH -> rulesTeachListState.animateScrollToItem(0)
             OnboardingTarget.RULES_KEYWORDS -> rulesKeywordsListState.animateScrollToItem(1)
-            // The ☰ settings menu button sits in the header, always in view
+            // The settings gear button sits in the header, always in view
             OnboardingTarget.SETTINGS_CATEGORIES -> Unit
         }
     }
@@ -336,16 +338,12 @@ fun CheroApp() {
                                         context = context,
                                         settings = settings,
                                         runtime = runtime,
+                                        hasOpenedAppPermissions = hasOpenedAppPermissions,
+                                        onPermissionsOpened = { CheroRepository.markAppPermissionsOpened() },
                                         listState = homeListState,
                                         targetRegistry = targetRegistry,
                                         sleepTimerEndsAtMs = sleepTimerEndsAtMs,
                                         sleepTimerPresetMinutes = sleepTimerPresetMinutes,
-                                        onOpenActivity = {
-                                            selectedTab = 2
-                                            coroutineScope.launch {
-                                                activityListState.animateScrollToItem(0)
-                                            }
-                                        },
                                         onShowMessage = { msg -> showSnackbar(msg, null, null) }
                                     )
                                 },
@@ -404,18 +402,18 @@ fun CheroApp() {
                 )
             }
             is OnboardingStage.TourStep -> {
-                val spec = OnboardingTour.steps.getOrNull(stage.index)
+                val spec = activeTourSteps.getOrNull(stage.index)
                 if (spec != null) {
                     OnboardingSpotlightOverlay(
                         stepIndex = stage.index,
-                        totalSteps = OnboardingTour.steps.size,
+                        totalSteps = activeTourSteps.size,
                         stepSpec = spec,
                         targetRect = targetRegistry.get(spec.target),
                         onBack = {
                             onboardingStage = OnboardingTour.previous(stage)
                         },
                         onNext = {
-                            val next = OnboardingTour.next(stage)
+                            val next = OnboardingTour.next(stage, totalSteps = activeTourSteps.size)
                             if (next == OnboardingStage.Inactive) {
                                 finishOnboarding(true)
                             } else {

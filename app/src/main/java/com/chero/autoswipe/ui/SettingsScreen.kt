@@ -941,6 +941,14 @@ private enum class AssistiveActionTarget(val title: String, val subtitle: String
         title = "Closed palm (fist)",
         subtitle = "Action when holding a closed fist toward the camera"
     ),
+    HAND_THUMB_UP(
+        title = "Thumb up",
+        subtitle = "Action when showing a thumbs-up gesture toward the camera"
+    ),
+    HAND_THUMB_DOWN(
+        title = "Thumb down",
+        subtitle = "Action when showing a thumbs-down gesture toward the camera"
+    ),
     HAND_PINCH_OUT(
         title = "Pinch-out",
         subtitle = "Action when spreading thumb and index finger wide from pinched"
@@ -1036,6 +1044,8 @@ private fun AssistiveControlsSubScreen(
             AssistiveActionTarget.HAND_PEACE_SIGN -> settings.handPeaceSignAction
             AssistiveActionTarget.HAND_THREE_FINGER -> settings.handThreeFingerAction
             AssistiveActionTarget.HAND_CLOSED_PALM -> settings.handClosedPalmAction
+            AssistiveActionTarget.HAND_THUMB_UP -> settings.handThumbUpAction
+            AssistiveActionTarget.HAND_THUMB_DOWN -> settings.handThumbDownAction
             AssistiveActionTarget.HAND_PINCH_OUT -> settings.handPinchOutAction
             AssistiveActionTarget.HAND_PINCH_IN -> settings.handPinchInAction
         }
@@ -1057,6 +1067,8 @@ private fun AssistiveControlsSubScreen(
                         AssistiveActionTarget.HAND_PEACE_SIGN -> current.copy(handPeaceSignAction = chosen)
                         AssistiveActionTarget.HAND_THREE_FINGER -> current.copy(handThreeFingerAction = chosen)
                         AssistiveActionTarget.HAND_CLOSED_PALM -> current.copy(handClosedPalmAction = chosen)
+                        AssistiveActionTarget.HAND_THUMB_UP -> current.copy(handThumbUpAction = chosen)
+                        AssistiveActionTarget.HAND_THUMB_DOWN -> current.copy(handThumbDownAction = chosen)
                         AssistiveActionTarget.HAND_PINCH_OUT -> current.copy(handPinchOutAction = chosen)
                         AssistiveActionTarget.HAND_PINCH_IN -> current.copy(handPinchInAction = chosen)
                     }
@@ -1233,7 +1245,7 @@ private fun AssistiveControlsSubScreen(
                         subtitle = if (settings.handGestureOnDemandWake) {
                             "Camera stays off while watching (zero lag). Pass hand near top bezel or tap Gestures (8s) on the floating button to wake."
                         } else {
-                            "Keeps front camera active continuously while watching. Best for phones with 6 GB+ RAM."
+                            "Off: the front camera stays on the whole time you watch. Best for phones with 6 GB+ RAM."
                         },
                         checked = settings.handGestureOnDemandWake,
                         onCheckedChange = { onDemand ->
@@ -1291,7 +1303,7 @@ private fun AssistiveControlsSubScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     CheroSegmentedControl(
-                        options = listOf("1 step per raise", "Hold to slide (Default)"),
+                        options = listOf("1 step per raise", "Hold to slide"),
                         selectedIndex = if (settings.handVolumeHoldContinuous) 1 else 0,
                         onSelect = { idx ->
                             CheroRepository.updateSettings {
@@ -1333,6 +1345,18 @@ private fun AssistiveControlsSubScreen(
                         title = "Closed palm",
                         subtitle = settings.handClosedPalmAction.label,
                         onClick = { activePickerTarget = AssistiveActionTarget.HAND_CLOSED_PALM }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
+                    CheroActionRow(
+                        title = "Thumb up",
+                        subtitle = settings.handThumbUpAction.label,
+                        onClick = { activePickerTarget = AssistiveActionTarget.HAND_THUMB_UP }
+                    )
+                    HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
+                    CheroActionRow(
+                        title = "Thumb down",
+                        subtitle = settings.handThumbDownAction.label,
+                        onClick = { activePickerTarget = AssistiveActionTarget.HAND_THUMB_DOWN }
                     )
                     HorizontalDivider(thickness = 1.dp, color = scheme.outlineVariant)
                     CheroActionRow(

@@ -116,6 +116,7 @@ class HandGestureDetectorTest {
         // 2. Palm Open (with neural fusion)
         val palm = makeHand(thumbExt = true, indexExt = true, middleExt = true, ringExt = true, pinkyExt = true)
         detector.onLandmarks(HandLandmarksSample(palm, neuralGestureName = "Open_Palm", neuralConfidence = 0.91f, timestampMs = 3_500L), sens)
+        detector.onLandmarks(HandLandmarksSample(palm, neuralGestureName = "Open_Palm", neuralConfidence = 0.91f, timestampMs = 3_650L), sens)
         val dPalm = detector.onLandmarks(HandLandmarksSample(palm, neuralGestureName = "Open_Palm", neuralConfidence = 0.92f, timestampMs = 3_800L), sens)
         assertEquals(HandGestureTrigger.BuiltIn(HandGesture.PALM_OPEN), dPalm.triggered)
         detector.onNoHand(4_500L)
@@ -124,6 +125,7 @@ class HandGestureDetectorTest {
         // 3. 3-Finger Sign (Index + Middle + Ring)
         val threeA = makeHand(thumbExt = false, indexExt = true, middleExt = true, ringExt = true, pinkyExt = false)
         detector.onLandmarks(HandLandmarksSample(threeA, timestampMs = 5_400L), sens)
+        detector.onLandmarks(HandLandmarksSample(threeA, timestampMs = 5_550L), sens)
         val dThreeA = detector.onLandmarks(HandLandmarksSample(threeA, timestampMs = 5_700L), sens)
         assertEquals(HandGestureTrigger.BuiltIn(HandGesture.THREE_FINGER), dThreeA.triggered)
         detector.onNoHand(6_500L)
@@ -132,14 +134,16 @@ class HandGestureDetectorTest {
         // 4. 3-Finger Sign (Thumb + Index + Middle variant)
         val threeB = makeHand(thumbExt = true, indexExt = true, middleExt = true, ringExt = false, pinkyExt = false)
         detector.onLandmarks(HandLandmarksSample(threeB, timestampMs = 7_400L), sens)
+        detector.onLandmarks(HandLandmarksSample(threeB, timestampMs = 7_550L), sens)
         val dThreeB = detector.onLandmarks(HandLandmarksSample(threeB, timestampMs = 7_700L), sens)
         assertEquals(HandGestureTrigger.BuiltIn(HandGesture.THREE_FINGER), dThreeB.triggered)
         detector.onNoHand(8_500L)
         detector.onNoHand(9_250L)
 
-        // 5. Closed Palm / Fist
+        // 5. Closed Palm / Fist (requires neural Closed_Fist)
         val fist = makeHand(thumbExt = false, indexExt = false, middleExt = false, ringExt = false, pinkyExt = false)
         detector.onLandmarks(HandLandmarksSample(fist, neuralGestureName = "Closed_Fist", neuralConfidence = 0.88f, timestampMs = 9_400L), sens)
+        detector.onLandmarks(HandLandmarksSample(fist, neuralGestureName = "Closed_Fist", neuralConfidence = 0.88f, timestampMs = 9_550L), sens)
         val dFist = detector.onLandmarks(HandLandmarksSample(fist, neuralGestureName = "Closed_Fist", neuralConfidence = 0.89f, timestampMs = 9_700L), sens)
         assertEquals(HandGestureTrigger.BuiltIn(HandGesture.CLOSED_PALM), dFist.triggered)
     }
@@ -153,6 +157,7 @@ class HandGestureDetectorTest {
 
         // Fire Peace Sign once to pause
         detector.onLandmarks(HandLandmarksSample(peace, timestampMs = 1_000L), sens)
+        detector.onLandmarks(HandLandmarksSample(peace, timestampMs = 1_220L), sens)
         val paused = detector.onLandmarks(HandLandmarksSample(peace, timestampMs = 1_450L), sens)
         assertEquals(HandGestureTrigger.BuiltIn(HandGesture.PEACE_SIGN), paused.triggered)
         assertTrue(paused.isLatched)
@@ -170,6 +175,7 @@ class HandGestureDetectorTest {
         detector.onNoHand(4_000L)
         detector.onNoHand(4_800L)
         detector.onLandmarks(HandLandmarksSample(peace, timestampMs = 5_000L), sens)
+        detector.onLandmarks(HandLandmarksSample(peace, timestampMs = 5_220L), sens)
         val resumed = detector.onLandmarks(HandLandmarksSample(peace, timestampMs = 5_450L), sens)
         assertEquals(HandGestureTrigger.BuiltIn(HandGesture.PEACE_SIGN), resumed.triggered)
     }
@@ -312,7 +318,9 @@ class HandGestureDetectorTest {
         // User with limited mobility can only lift Pinky + Index ("Rock-on" / custom pose)
         val customHand = makeHand(thumbExt = false, indexExt = true, middleExt = false, ringExt = false, pinkyExt = true)
         val sig = HandGestureDetector.extractSignature(customHand)
+        val orient = HandGestureDetector.extractOrientation(customHand)
         assertNotNull(sig)
+        assertNotNull(orient)
         val averaged = HandGestureDetector.averageSignatures(listOf(sig!!, sig, sig))!!
 
         val savedPose = CustomHandPose(
@@ -320,11 +328,18 @@ class HandGestureDetectorTest {
             name = "Index + Pinky",
             action = SwitchAction.NEXT_VIDEO,
             signature = averaged,
-            createdAtMs = 1_000L
+            createdAtMs = 1_000L,
+            orientationDx = orient!!.first,
+            orientationDy = orient.second
         )
 
         detector.onLandmarks(
             sample = HandLandmarksSample(customHand, timestampMs = 2_000L),
+            sensitivity = sens,
+            customPoses = listOf(savedPose)
+        )
+        detector.onLandmarks(
+            sample = HandLandmarksSample(customHand, timestampMs = 2_150L),
             sensitivity = sens,
             customPoses = listOf(savedPose)
         )
@@ -343,19 +358,23 @@ class HandGestureDetectorTest {
         val sens = HandGestureSensitivity.BALANCED // 400ms hold
         val customHand = makeHand(thumbExt = false, indexExt = true, middleExt = false, ringExt = false, pinkyExt = true)
         val sig = HandGestureDetector.extractSignature(customHand)!!
+        val orient = HandGestureDetector.extractOrientation(customHand)!!
         val volPose = CustomHandPose(
             id = "vol_up",
             name = "Custom Vol+",
             action = SwitchAction.VOLUME_UP,
             signature = sig,
-            createdAtMs = 1_000L
+            createdAtMs = 1_000L,
+            orientationDx = orient.first,
+            orientationDy = orient.second
         )
         val isContinuous: (HandGestureTrigger) -> Boolean = { trigger ->
             (trigger as? HandGestureTrigger.Custom)?.pose?.action == SwitchAction.VOLUME_UP
         }
 
-        // Initial hold confirms and fires step 1
+        // Initial hold confirms and fires step 1 (3 steady frames over >= 400ms)
         detector.onLandmarks(HandLandmarksSample(customHand, timestampMs = 1_000L), sens, customPoses = listOf(volPose), isContinuousRepeatTrigger = isContinuous)
+        detector.onLandmarks(HandLandmarksSample(customHand, timestampMs = 1_220L), sens, customPoses = listOf(volPose), isContinuousRepeatTrigger = isContinuous)
         val step1 = detector.onLandmarks(HandLandmarksSample(customHand, timestampMs = 1_450L), sens, customPoses = listOf(volPose), isContinuousRepeatTrigger = isContinuous)
         assertEquals(HandGestureTrigger.Custom(volPose), step1.triggered)
         assertFalse(step1.isContinuousRepeat)
@@ -380,11 +399,262 @@ class HandGestureDetectorTest {
         assertEquals(HandGestureTrigger.Custom(volPose), step3.triggered)
         assertTrue(step3.isContinuousRepeat)
 
-        // Lowering hand immediately stops volume changes and unlatches after 260ms
+        // Lowering hand stops volume changes and unlatches after >= 400ms with 900ms post-release cooldown
         val dropped1 = detector.onNoHand(2_600L)
-        val dropped2 = detector.onNoHand(2_900L)
+        val droppedStill = detector.onNoHand(2_900L)
+        val dropped2 = detector.onNoHand(3_050L)
         assertNull(dropped1.triggered)
-        assertNull(dropped2.triggered)
+        assertTrue(droppedStill.isLatched)
         assertFalse(dropped2.isLatched)
+        assertTrue(dropped2.inCooldown)
+
+        // During the 900ms post-release cooldown, re-raising must stay suppressed
+        val cooldownFrame = detector.onLandmarks(HandLandmarksSample(customHand, timestampMs = 3_600L), sens, customPoses = listOf(volPose), isContinuousRepeatTrigger = isContinuous)
+        assertTrue(cooldownFrame.inCooldown)
+        assertNull(cooldownFrame.triggered)
+    }
+
+    private fun makeThumbHand(thumbUp: Boolean): List<HandLandmarkPoint> {
+        val pts = MutableList(21) { HandLandmarkPoint(0.5f, 0.5f, 0f) }
+        pts[0] = HandLandmarkPoint(0.30f, 0.50f, 0f) // Wrist on left, horizontal fist (palmScale = 0.28)
+        if (thumbUp) {
+            pts[1] = HandLandmarkPoint(0.38f, 0.42f, 0f)
+            pts[2] = HandLandmarkPoint(0.44f, 0.36f, 0f)
+            pts[3] = HandLandmarkPoint(0.44f, 0.26f, 0f)
+            pts[4] = HandLandmarkPoint(0.44f, 0.16f, 0f)
+        } else {
+            pts[1] = HandLandmarkPoint(0.38f, 0.58f, 0f)
+            pts[2] = HandLandmarkPoint(0.44f, 0.64f, 0f)
+            pts[3] = HandLandmarkPoint(0.44f, 0.74f, 0f)
+            pts[4] = HandLandmarkPoint(0.44f, 0.84f, 0f)
+        }
+        fun setCurledHorizontal(mcpIdx: Int, mcpX: Float, mcpY: Float) {
+            pts[mcpIdx] = HandLandmarkPoint(mcpX, mcpY, 0f)
+            pts[mcpIdx + 1] = HandLandmarkPoint(mcpX + 0.08f, mcpY, 0f)
+            pts[mcpIdx + 2] = HandLandmarkPoint(mcpX + 0.02f, mcpY, 0f)
+            pts[mcpIdx + 3] = HandLandmarkPoint(mcpX - 0.04f, mcpY, 0f)
+        }
+        if (thumbUp) {
+            setCurledHorizontal(5, 0.56f, 0.42f)
+            setCurledHorizontal(9, 0.58f, 0.50f)
+            setCurledHorizontal(13, 0.56f, 0.58f)
+            setCurledHorizontal(17, 0.52f, 0.65f)
+        } else {
+            setCurledHorizontal(5, 0.56f, 0.58f)
+            setCurledHorizontal(9, 0.58f, 0.50f)
+            setCurledHorizontal(13, 0.56f, 0.42f)
+            setCurledHorizontal(17, 0.52f, 0.35f)
+        }
+        return pts
+    }
+
+    @Test
+    fun thumbUpAndThumbDownRequireNeuralAndThumbDirection() {
+        val detector = HandGestureDetector()
+        val sens = HandGestureSensitivity.FAST
+        val thumbSet = setOf(HandGesture.THUMB_UP, HandGesture.THUMB_DOWN)
+
+        val thumbUp = makeThumbHand(thumbUp = true)
+        val thumbDown = makeThumbHand(thumbUp = false)
+
+        // Thumb Up with neural Thumb_Up triggers cleanly even though fist is horizontal
+        detector.onLandmarks(HandLandmarksSample(thumbUp, neuralGestureName = "Thumb_Up", neuralConfidence = 0.88f, timestampMs = 1_000L), sens, thumbSet)
+        detector.onLandmarks(HandLandmarksSample(thumbUp, neuralGestureName = "Thumb_Up", neuralConfidence = 0.88f, timestampMs = 1_150L), sens, thumbSet)
+        val upFired = detector.onLandmarks(HandLandmarksSample(thumbUp, neuralGestureName = "Thumb_Up", neuralConfidence = 0.90f, timestampMs = 1_300L), sens, thumbSet)
+        assertEquals(HandGestureTrigger.BuiltIn(HandGesture.THUMB_UP), upFired.triggered)
+
+        // Lower hand to clear latch & cooldown
+        detector.onNoHand(2_200L)
+        detector.onNoHand(3_000L)
+
+        // Thumb Up without neural label (neural=null) must NOT fire
+        detector.onLandmarks(HandLandmarksSample(thumbUp, neuralGestureName = null, neuralConfidence = 0.60f, timestampMs = 3_200L), sens, thumbSet)
+        detector.onLandmarks(HandLandmarksSample(thumbUp, neuralGestureName = null, neuralConfidence = 0.60f, timestampMs = 3_350L), sens, thumbSet)
+        val noNeural = detector.onLandmarks(HandLandmarksSample(thumbUp, neuralGestureName = null, neuralConfidence = 0.60f, timestampMs = 3_500L), sens, thumbSet)
+        assertNull(noNeural.triggered)
+
+        // Mismatched direction (thumbDown geometry with Thumb_Up label) must NOT fire
+        detector.onLandmarks(HandLandmarksSample(thumbDown, neuralGestureName = "Thumb_Up", neuralConfidence = 0.90f, timestampMs = 4_000L), sens, thumbSet)
+        detector.onLandmarks(HandLandmarksSample(thumbDown, neuralGestureName = "Thumb_Up", neuralConfidence = 0.90f, timestampMs = 4_150L), sens, thumbSet)
+        val mismatched = detector.onLandmarks(HandLandmarksSample(thumbDown, neuralGestureName = "Thumb_Up", neuralConfidence = 0.90f, timestampMs = 4_300L), sens, thumbSet)
+        assertNull(mismatched.triggered)
+
+        // Thumb Down with neural Thumb_Down triggers cleanly
+        detector.onLandmarks(HandLandmarksSample(thumbDown, neuralGestureName = "Thumb_Down", neuralConfidence = 0.86f, timestampMs = 5_000L), sens, thumbSet)
+        detector.onLandmarks(HandLandmarksSample(thumbDown, neuralGestureName = "Thumb_Down", neuralConfidence = 0.86f, timestampMs = 5_150L), sens, thumbSet)
+        val downFired = detector.onLandmarks(HandLandmarksSample(thumbDown, neuralGestureName = "Thumb_Down", neuralConfidence = 0.88f, timestampMs = 5_300L), sens, thumbSet)
+        assertEquals(HandGestureTrigger.BuiltIn(HandGesture.THUMB_DOWN), downFired.triggered)
+    }
+
+    @Test
+    fun closedPalmRequiresNeuralClosedFistAndRejectsNeuralNull() {
+        val detector = HandGestureDetector()
+        val sens = HandGestureSensitivity.FAST
+        val fistOnly = setOf(HandGesture.CLOSED_PALM)
+        val fist = makeHand(thumbExt = false, indexExt = false, middleExt = false, ringExt = false, pinkyExt = false)
+
+        // Curled hand with neural=null must NOT false-trigger Closed palm
+        detector.onLandmarks(HandLandmarksSample(fist, neuralGestureName = null, neuralConfidence = 0.78f, timestampMs = 1_000L), sens, fistOnly)
+        detector.onLandmarks(HandLandmarksSample(fist, neuralGestureName = null, neuralConfidence = 0.78f, timestampMs = 1_150L), sens, fistOnly)
+        val noNeural = detector.onLandmarks(HandLandmarksSample(fist, neuralGestureName = null, neuralConfidence = 0.78f, timestampMs = 1_300L), sens, fistOnly)
+        assertNull(noNeural.triggered)
+    }
+
+    @Test
+    fun customPoseEnforcesSavedOrientationAndLegacyUprightFallback() {
+        val detector = HandGestureDetector()
+        val sens = HandGestureSensitivity.FAST
+        val uprightCustom = makeHand(thumbExt = false, indexExt = true, middleExt = false, ringExt = false, pinkyExt = true)
+        val sidewaysCustom = uprightCustom.map { pt -> HandLandmarkPoint(pt.y, pt.x, pt.z) }
+        val sig = HandGestureDetector.extractSignature(uprightCustom)!!
+        val uprightOrient = HandGestureDetector.extractOrientation(uprightCustom)!!
+        val sidewaysOrient = HandGestureDetector.extractOrientation(sidewaysCustom)!!
+
+        // 1. Legacy saved pose (null orientation) must reject sideways resting hand
+        val legacyPose = CustomHandPose("legacy", "Legacy Vol+", SwitchAction.VOLUME_UP, sig, 1_000L)
+        detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 1_000L), sens, emptySet(), listOf(legacyPose))
+        detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 1_150L), sens, emptySet(), listOf(legacyPose))
+        val legacySideways = detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 1_300L), sens, emptySet(), listOf(legacyPose))
+        assertNull(legacySideways.triggered)
+
+        // 2. Saved upright pose must reject 90-degree rotated hand
+        val uprightPose = CustomHandPose("up", "Upright", SwitchAction.VOLUME_UP, sig, 1_000L, uprightOrient.first, uprightOrient.second)
+        detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 2_000L), sens, emptySet(), listOf(uprightPose))
+        detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 2_150L), sens, emptySet(), listOf(uprightPose))
+        val rotatedReject = detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 2_300L), sens, emptySet(), listOf(uprightPose))
+        assertNull(rotatedReject.triggered)
+
+        // 3. Intentionally recorded sideways pose (accessibility) DOES match sideways hand
+        val sidewaysPose = CustomHandPose("side", "Sideways", SwitchAction.VOLUME_UP, sig, 1_000L, sidewaysOrient.first, sidewaysOrient.second)
+        detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 3_000L), sens, emptySet(), listOf(sidewaysPose))
+        detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 3_150L), sens, emptySet(), listOf(sidewaysPose))
+        val sidewaysMatch = detector.onLandmarks(HandLandmarksSample(sidewaysCustom, timestampMs = 3_300L), sens, emptySet(), listOf(sidewaysPose))
+        assertEquals(HandGestureTrigger.Custom(sidewaysPose), sidewaysMatch.triggered)
+    }
+
+    @Test
+    fun customPoseRejectsSingleFeatureOutlier() {
+        val detector = HandGestureDetector()
+        val sens = HandGestureSensitivity.FAST
+        val hand = makeHand(thumbExt = false, indexExt = true, middleExt = false, ringExt = false, pinkyExt = true)
+        val sig = HandGestureDetector.extractSignature(hand)!!
+        val orient = HandGestureDetector.extractOrientation(hand)!!
+
+        // Perturb a single feature by 0.25 (MAE is only 0.025 <= 0.095, but maxDiff 0.25 > 0.18)
+        val outlierSig = sig.toMutableList().also { it[9] = it[9] + 0.25f }
+        val pose = CustomHandPose("outlier", "Outlier", SwitchAction.VOLUME_UP, outlierSig, 1_000L, orient.first, orient.second)
+
+        detector.onLandmarks(HandLandmarksSample(hand, timestampMs = 1_000L), sens, emptySet(), listOf(pose))
+        detector.onLandmarks(HandLandmarksSample(hand, timestampMs = 1_150L), sens, emptySet(), listOf(pose))
+        val decision = detector.onLandmarks(HandLandmarksSample(hand, timestampMs = 1_300L), sens, emptySet(), listOf(pose))
+        assertNull(decision.triggered)
+    }
+
+    @Test
+    fun sideEdgeClippedAndSmallHandsAreRejected() {
+        val detector = HandGestureDetector()
+        val sens = HandGestureSensitivity.FAST
+        val palm = makeHand(thumbExt = true, indexExt = true, middleExt = true, ringExt = true, pinkyExt = true)
+
+        // Side-edge gripping hand (knuckle at x > 0.97)
+        val rightEdgePalm = palm.map { pt -> HandLandmarkPoint(pt.x + 0.36f, pt.y, pt.z) }
+        detector.onLandmarks(HandLandmarksSample(rightEdgePalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 1_000L), sens)
+        detector.onLandmarks(HandLandmarksSample(rightEdgePalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 1_150L), sens)
+        val edgeDecision = detector.onLandmarks(HandLandmarksSample(rightEdgePalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 1_300L), sens)
+        assertNull(edgeDecision.triggered)
+
+        // Small distant hand (imagePalmScale = 0.09 < 0.11)
+        val smallPalm = palm.map { HandLandmarkPoint(0.5f + (it.x - 0.5f) * 0.30f, 0.5f + (it.y - 0.5f) * 0.30f, 0f) }
+        detector.onLandmarks(HandLandmarksSample(smallPalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 2_000L), sens)
+        detector.onLandmarks(HandLandmarksSample(smallPalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 2_150L), sens)
+        val smallDecision = detector.onLandmarks(HandLandmarksSample(smallPalm, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 2_300L), sens)
+        assertNull(smallDecision.triggered)
+    }
+
+    @Test
+    fun movingHandAndLargeFrameGapResetHold() {
+        val detector = HandGestureDetector()
+        val sens = HandGestureSensitivity.FAST // 250ms hold
+        val palmA = makeHand(thumbExt = true, indexExt = true, middleExt = true, ringExt = true, pinkyExt = true)
+        // Shift hand horizontally by 0.28 (> 0.85 * 0.30 palmScale = 0.255) to simulate a passing hand
+        val palmShifted = palmA.map { pt -> HandLandmarkPoint((pt.x + 0.28f).coerceAtMost(0.95f), pt.y, pt.z) }
+
+        detector.onLandmarks(HandLandmarksSample(palmA, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 1_000L), sens)
+        detector.onLandmarks(HandLandmarksSample(palmA, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 1_150L), sens)
+        // Moving across frame resets anchor and must NOT trigger on this frame
+        val moved = detector.onLandmarks(HandLandmarksSample(palmShifted, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 1_300L), sens)
+        assertNull(moved.triggered)
+        assertEquals(0f, moved.holdProgress, 0.001f)
+
+        // Large inter-frame gap (> 600ms) also resets candidate so stale frames cannot confirm a hold
+        detector.onLandmarks(HandLandmarksSample(palmA, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 3_000L), sens)
+        detector.onLandmarks(HandLandmarksSample(palmA, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 3_150L), sens)
+        val afterGap = detector.onLandmarks(HandLandmarksSample(palmA, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = 3_900L), sens)
+        assertNull(afterGap.triggered)
+        assertEquals(0f, afterGap.holdProgress, 0.001f)
+    }
+
+    @Test
+    fun rejectedFramesReportWhyTheyWereRejected() {
+        val sens = HandGestureSensitivity.FAST
+        val palm = makeHand(thumbExt = true, indexExt = true, middleExt = true, ringExt = true, pinkyExt = true)
+        fun sample(pts: List<HandLandmarkPoint>, ts: Long, handedness: Float = 1f) =
+            HandLandmarksSample(pts, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, handednessConfidence = handedness, timestampMs = ts)
+
+        // Low handedness confidence
+        val lowHandedness = HandGestureDetector().onLandmarks(sample(palm, 1_000L, handedness = 0.5f), sens)
+        assertEquals(HandGestureRejection.LOW_HANDEDNESS, lowHandedness.rejection)
+        assertNotNull(lowHandedness.rejectionDetail)
+
+        // Small distant hand (imagePalmScale = 0.09 < 0.11)
+        val smallPalm = palm.map { HandLandmarkPoint(0.5f + (it.x - 0.5f) * 0.30f, 0.5f + (it.y - 0.5f) * 0.30f, 0f) }
+        val tooFar = HandGestureDetector().onLandmarks(sample(smallPalm, 1_000L), sens)
+        assertEquals(HandGestureRejection.HAND_TOO_FAR, tooFar.rejection)
+        assertTrue(tooFar.rejectionDetail!!.startsWith("palmScale=0.09"))
+
+        // Pinky knuckle past the right edge (x > 0.97) while 17 points stay in bounds
+        val rightEdgePalm = palm.map { pt -> HandLandmarkPoint(pt.x + 0.36f, pt.y, pt.z) }
+        val clipped = HandGestureDetector().onLandmarks(sample(rightEdgePalm, 1_000L), sens)
+        assertEquals(HandGestureRejection.KNUCKLES_CLIPPED, clipped.rejection)
+
+        // Wrist, thumb base and pinky knuckle off the bottom of the frame (only 16 of 21 points in view)
+        val lowPalm = palm.map { pt -> HandLandmarkPoint(pt.x, pt.y + 0.45f, pt.z) }
+        val outOfFrame = HandGestureDetector().onLandmarks(sample(lowPalm, 1_000L), sens)
+        assertEquals(HandGestureRejection.HAND_OUT_OF_FRAME, outOfFrame.rejection)
+
+        // Hand lying sideways: tracked fine but built-in poses need an upright hand
+        val sidewaysPalm = palm.map { pt -> HandLandmarkPoint(pt.y, pt.x, pt.z) }
+        val sideways = HandGestureDetector().onLandmarks(sample(sidewaysPalm, 1_000L), sens)
+        assertEquals(HandGestureRejection.NOT_UPRIGHT, sideways.rejection)
+
+        // A clean first frame of a pose is not a rejection
+        val fresh = HandGestureDetector().onLandmarks(sample(palm, 1_000L), sens)
+        assertNull(fresh.rejection)
+        assertNull(fresh.rejectionDetail)
+    }
+
+    @Test
+    fun holdResetsAndCooldownReportReasons() {
+        val detector = HandGestureDetector()
+        val sens = HandGestureSensitivity.FAST // 250ms hold, 800ms cooldown
+        val palm = makeHand(thumbExt = true, indexExt = true, middleExt = true, ringExt = true, pinkyExt = true)
+        val palmShifted = palm.map { pt -> HandLandmarkPoint((pt.x + 0.28f).coerceAtMost(0.95f), pt.y, pt.z) }
+        fun sample(pts: List<HandLandmarkPoint>, ts: Long) =
+            HandLandmarksSample(pts, neuralGestureName = "Open_Palm", neuralConfidence = 0.95f, timestampMs = ts)
+
+        detector.onLandmarks(sample(palm, 1_000L), sens)
+        val moved = detector.onLandmarks(sample(palmShifted, 1_150L), sens)
+        assertEquals(HandGestureRejection.HOLD_RESET_MOVED, moved.rejection)
+
+        val gap = detector.onLandmarks(sample(palmShifted, 1_900L), sens)
+        assertEquals(HandGestureRejection.HOLD_RESET_GAP, gap.rejection)
+
+        detector.onLandmarks(sample(palmShifted, 2_050L), sens)
+        val fired = detector.onLandmarks(sample(palmShifted, 2_200L), sens)
+        assertEquals(HandGestureTrigger.BuiltIn(HandGesture.PALM_OPEN), fired.triggered)
+        assertNull(fired.rejection)
+
+        val cooling = detector.onLandmarks(sample(palmShifted, 2_400L), sens)
+        assertEquals(HandGestureRejection.COOLDOWN, cooling.rejection)
     }
 }

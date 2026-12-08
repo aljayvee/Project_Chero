@@ -39,16 +39,16 @@ object OnboardingTour {
             target = OnboardingTarget.HOME_STATUS,
             tabIndex = 0,
             scrollItemIndex = 0,
-            title = "Turn on and start watching",
-            description = "Turn on Auto-Swipe here, pick your target apps and detection mode below, or launch your video app in one tap.",
-            interactiveHint = "You can tap the highlighted button now or press Next."
+            title = "Set up and start watching",
+            description = "Follow the 2 setup steps to turn on Auto-Swipe. Once enabled, launch your video app or pause anytime from here.",
+            interactiveHint = "You can tap the highlighted control now or press Next."
         ),
         OnboardingStepSpec(
             target = OnboardingTarget.HOME_OPTIONS,
             tabIndex = 0,
-            scrollItemIndex = 3,
+            scrollItemIndex = 2,
             title = "Everyday hands-free controls",
-            description = "Keep your screen awake, wave your hand to swipe, mute video ads, show the floating pill, or set a bedtime sleep timer below.",
+            description = "Keep your screen awake, wave your hand to swipe, mute video ads, or show the floating button. Set a sleep timer from the row above.",
             interactiveHint = "Try toggling any switch directly, or tap Next."
         ),
         OnboardingStepSpec(
@@ -76,27 +76,29 @@ object OnboardingTour {
         )
     )
 
+    fun stepsFor(serviceConnected: Boolean): List<OnboardingStepSpec> =
+        if (serviceConnected) steps else steps.filterNot { it.target == OnboardingTarget.HOME_OPTIONS }
+
     fun initialStage(
         hasAcceptedLegalTerms: Boolean,
         hasCompletedOnboarding: Boolean
     ): OnboardingStage = when {
         !hasAcceptedLegalTerms -> OnboardingStage.LegalConsent
-        !hasCompletedOnboarding -> OnboardingStage.Welcome
         else -> OnboardingStage.Inactive
     }
 
     fun afterLegalAccepted(hasCompletedOnboarding: Boolean): OnboardingStage =
-        if (hasCompletedOnboarding) OnboardingStage.Inactive else OnboardingStage.Welcome
+        OnboardingStage.Inactive
 
     fun startTour(): OnboardingStage = OnboardingStage.TourStep(0)
 
-    fun next(stage: OnboardingStage): OnboardingStage = when (stage) {
+    fun next(stage: OnboardingStage, totalSteps: Int = steps.size): OnboardingStage = when (stage) {
         OnboardingStage.Inactive -> OnboardingStage.Inactive
-        OnboardingStage.LegalConsent -> OnboardingStage.Welcome
+        OnboardingStage.LegalConsent -> OnboardingStage.Inactive
         OnboardingStage.Welcome -> OnboardingStage.TourStep(0)
         is OnboardingStage.TourStep -> {
             val nextIdx = stage.index + 1
-            if (nextIdx < steps.size) OnboardingStage.TourStep(nextIdx) else OnboardingStage.Inactive
+            if (nextIdx < totalSteps) OnboardingStage.TourStep(nextIdx) else OnboardingStage.Inactive
         }
     }
 

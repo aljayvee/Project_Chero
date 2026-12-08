@@ -44,7 +44,9 @@ import com.chero.autoswipe.data.CustomHandPose
 import com.chero.autoswipe.data.HandGesture
 import com.chero.autoswipe.data.HandGestureSensitivity
 import com.chero.autoswipe.data.SwitchAction
+import com.chero.autoswipe.engine.BlackFrameDetector
 import com.chero.autoswipe.engine.HandGestureDetector
+import com.chero.autoswipe.engine.HandGestureRejectionLog
 import com.chero.autoswipe.engine.HandGestureTrigger
 import com.chero.autoswipe.engine.HandLandmarkPoint
 import com.chero.autoswipe.engine.HandLandmarksSample
@@ -58,6 +60,19 @@ import com.google.mediapipe.tasks.vision.gesturerecognizer.GestureRecognizer
 import java.util.ArrayDeque
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+
+data class CapturedCustomPose(
+    val signature: List<Float>,
+    val orientationDx: Float?,
+    val orientationDy: Float?
+)
+
+sealed class CustomPoseCaptureResult {
+    data class Success(val pose: CapturedCustomPose) : CustomPoseCaptureResult()
+    data object NotEnoughFrames : CustomPoseCaptureResult()
+    data object UnsteadyHand : CustomPoseCaptureResult()
+    data class TooSimilarToExisting(val existingName: String) : CustomPoseCaptureResult()
+}
 
 data class HandGestureStatus(
     val active: Boolean = false,
@@ -105,7 +120,12 @@ class HandGestureTracker(
         private const val IDLE_INTERVAL_MS = 320L
         private const val IDLE_INTERVAL_BUDGET_MS = 400L
         private const val ACTIVE_HOLD_AFTER_HAND_LOST_MS = 1_400L
-        private const val SIGNATURE_BUFFER_SIZE = 5
+        private const val SIGNATURE_BUFFER_SIZE = 6
+        private const val MIN_CAPTURE_FRAMES = 4
+        private const val CAPTURE_FRESHNESS_MS = 1_500L
+        private const val MAX_CAPTURE_FRAME_MAE = 0.06f
+        private const val MIN_CAPTURE_ORIENTATION_COS = 0.90f
+        private const val DUPLICATE_POSE_MAE = 0.085f
 
         fun hasFrontCamera(context: Context): Boolean = FrontCameraWaveTracker.hasFrontCamera(context)
 
@@ -130,9 +150,19 @@ class HandGestureTracker(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val detector = HandGestureDetector()
+    private val rejectionLog = HandGestureRejectionLog()
     private val motionGatePolicy = HandMotionGatePolicy()
+
+    private data class PoseSample(
+        val signature: List<Float>,
+        val orientation: Pair<Float, Float>?,
+        val timestampMs: Long
+    )
+
+    /** Headless mode only; touched on the session's camera thread after [startHeadless] resets it. */
+    private val blackFrameDetector = BlackFrameDetector()
     private val signatureLock = Any()
-    private val recentSignatures = ArrayDeque<List<Float>>(SIGNATURE_BUFFER_SIZE)
+    private val recentPoseSamples = ArrayDeque<PoseSample>(SIGNATURE_BUFFER_SIZE)
 
     // CameraX preview-mode resources
     private var analyzerExecutor: ExecutorService? = null
@@ -262,13 +292,70 @@ class HandGestureTracker(
         }
     }
 
-    /** Returns a 5-frame averaged 3D hand signature if a steady hand is currently visible. */
-    fun captureCurrentPoseSignature(): List<Float>? {
+    /** Clears buffered calibration samples so a fresh countdown captures only post-tap frames. */
+    fun clearPoseCaptureBuffer() {
         synchronized(signatureLock) {
-            if (recentSignatures.size < 2) return null
-            return HandGestureDetector.averageSignatures(recentSignatures.toList())
+            recentPoseSamples.clear()
         }
     }
+
+    /**
+     * Validates and averages recent 3D hand samples (signature + orientation) for saving as a
+     * [CustomHandPose], rejecting moving hands or poses too similar to an existing saved pose.
+     */
+    fun captureCurrentPose(existingPoses: List<CustomHandPose> = emptyList()): CustomPoseCaptureResult {
+        val nowMs = SystemClock.elapsedRealtime()
+        val fresh = synchronized(signatureLock) {
+            recentPoseSamples.filter { (nowMs - it.timestampMs) in 0L..CAPTURE_FRESHNESS_MS }
+        }
+        if (fresh.size < MIN_CAPTURE_FRAMES) {
+            return CustomPoseCaptureResult.NotEnoughFrames
+        }
+        val avgSig = HandGestureDetector.averageSignatures(fresh.map { it.signature })
+            ?: return CustomPoseCaptureResult.NotEnoughFrames
+        val avgOrient = HandGestureDetector.averageOrientations(fresh.mapNotNull { it.orientation })
+
+        val sigSteady = fresh.all {
+            HandGestureDetector.signatureMae(it.signature, avgSig) <= MAX_CAPTURE_FRAME_MAE
+        }
+        val orientSteady = avgOrient == null || fresh.mapNotNull { it.orientation }.all {
+            HandGestureDetector.orientationCosine(it, avgOrient) >= MIN_CAPTURE_ORIENTATION_COS
+        }
+        if (!sigSteady || !orientSteady) {
+            return CustomPoseCaptureResult.UnsteadyHand
+        }
+
+        for (existing in existingPoses) {
+            val mae = HandGestureDetector.signatureMae(avgSig, existing.signature)
+            val maxDiff = HandGestureDetector.signatureMaxDiff(avgSig, existing.signature)
+            val orientationOverlaps = if (existing.orientationDx != null && existing.orientationDy != null && avgOrient != null) {
+                HandGestureDetector.orientationCosine(
+                    avgOrient,
+                    existing.orientationDx to existing.orientationDy
+                ) >= HandGestureDetector.CUSTOM_POSE_MIN_ORIENTATION_COS
+            } else {
+                true
+            }
+            if (mae <= DUPLICATE_POSE_MAE &&
+                maxDiff <= HandGestureDetector.CUSTOM_POSE_MAX_FEATURE_DIFF &&
+                orientationOverlaps
+            ) {
+                return CustomPoseCaptureResult.TooSimilarToExisting(existing.name)
+            }
+        }
+
+        return CustomPoseCaptureResult.Success(
+            CapturedCustomPose(
+                signature = avgSig,
+                orientationDx = avgOrient?.first,
+                orientationDy = avgOrient?.second
+            )
+        )
+    }
+
+    /** Returns a recent averaged 3D hand signature if a steady hand is currently visible. */
+    fun captureCurrentPoseSignature(): List<Float>? =
+        (captureCurrentPose() as? CustomPoseCaptureResult.Success)?.pose?.signature
 
     /**
      * Starts ultra-lightweight direct Camera2 headless tracking (no CameraX overhead) for
@@ -315,11 +402,22 @@ class HandGestureTracker(
             return false
         }
 
-        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
+        val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
         val chars = try {
-            cm.getCameraCharacteristics(cameraId)
+            cm?.getCameraCharacteristics(cameraId)
         } catch (t: Throwable) {
             Log.w(TAG, "Failed inspecting front camera characteristics", t)
+            null
+        }
+        if (cm == null || chars == null) {
+            emitStatus(
+                HandGestureStatus(
+                    active = false,
+                    hasPermission = true,
+                    detail = "Camera unavailable",
+                    unavailableReason = "Could not open front camera"
+                )
+            )
             return false
         }
 
@@ -333,7 +431,8 @@ class HandGestureTracker(
         activeSessionBuffers = sessionBuffers
         detector.reset()
         motionGatePolicy.reset()
-        synchronized(signatureLock) { recentSignatures.clear() }
+        blackFrameDetector.reset()
+        synchronized(signatureLock) { recentPoseSamples.clear() }
         lastFrameProcessedMs = 0L
         lastHandSeenMs = 0L
         lastGateEvalMs = 0L
@@ -535,7 +634,8 @@ class HandGestureTracker(
                                         HandGestureStatus(
                                             active = false,
                                             hasPermission = true,
-                                            detail = "Camera unavailable"
+                                            detail = "Camera unavailable",
+                                            unavailableReason = "Front camera could not start"
                                         )
                                     )
                                 }
@@ -550,7 +650,8 @@ class HandGestureTracker(
                                     HandGestureStatus(
                                         active = false,
                                         hasPermission = true,
-                                        detail = "Camera session failed"
+                                        detail = "Camera session failed",
+                                        unavailableReason = "Front camera could not start"
                                     )
                                 )
                             }
@@ -567,7 +668,8 @@ class HandGestureTracker(
                         HandGestureStatus(
                             active = false,
                             hasPermission = true,
-                            detail = "Camera unavailable"
+                            detail = "Camera unavailable",
+                            unavailableReason = "Front camera could not start"
                         )
                     )
                 }
@@ -619,7 +721,7 @@ class HandGestureTracker(
         activeSessionBuffers = sessionBuffers
         detector.reset()
         motionGatePolicy.reset()
-        synchronized(signatureLock) { recentSignatures.clear() }
+        synchronized(signatureLock) { recentPoseSamples.clear() }
         lastFrameProcessedMs = 0L
         lastHandSeenMs = 0L
         lastGateEvalMs = 0L
@@ -930,6 +1032,18 @@ class HandGestureTracker(
 
         val thermalTier = currentThermalTier(nowMs)
         val hasGrid = extractLumaGrid(image, buffers.lumaGrid)
+        if (hasGrid && blackFrameDetector.onFrame(buffers.lumaGrid, nowMs) && isStarted) {
+            // Camera opened but sees nothing: Quick Settings camera access off, lens covered, or pitch dark
+            emitStatus(
+                HandGestureStatus(
+                    active = true,
+                    hasPermission = true,
+                    detail = "Camera picture is black",
+                    unavailableReason = "Camera picture is black. Uncover the front camera, add light, " +
+                        "or turn on camera access in Quick Settings"
+                )
+            )
+        }
         val gate = if (hasGrid) {
             motionGatePolicy.evaluateFrame(
                 lumaGrid = buffers.lumaGrid,
@@ -955,6 +1069,7 @@ class HandGestureTracker(
         } catch (t: Throwable) {
             Log.w(TAG, "Headless YUV frame error in HandGestureTracker", t)
         }
+        rejectionLog.recordFrameTime(SystemClock.elapsedRealtime() - nowMs)
 
         // If a hand appeared on a slow safety-heartbeat frame, immediately switch to fast active gear
         if (lastHandSeenMs == nowMs && thermalTier != HandThermalTier.SEVERE) {
@@ -1002,7 +1117,8 @@ class HandGestureTracker(
 
         val firstHandImage = result.landmarks().firstOrNull()
         if (firstHandImage.isNullOrEmpty() || firstHandImage.size < HandGestureDetector.LANDMARK_COUNT) {
-            synchronized(signatureLock) { recentSignatures.clear() }
+            synchronized(signatureLock) { recentPoseSamples.clear() }
+            rejectionLog.recordNoHand()
             val decision = detector.onNoHand(nowMs)
             if (calibrationMode && nowMs - lastStatusEmitMs >= 180L) {
                 lastStatusEmitMs = nowMs
@@ -1052,17 +1168,28 @@ class HandGestureTracker(
             isContinuousRepeatTrigger = ::isContinuousVolumeTrigger
         )
 
+        val rejection = decision.rejection
+        val countsAsTrigger = decision.triggered != null && !decision.isContinuousRepeat
+        if (rejectionLog.record(rejection, countsAsTrigger, nowMs) && rejection != null) {
+            Log.d(
+                TAG,
+                "Rejected ${rejection.name}" +
+                    (decision.rejectionDetail?.let { " ($it)" } ?: "") +
+                    (decision.detectedCandidate?.let { " while holding ${it.label}" } ?: "")
+            )
+        }
+
         if (calibrationMode) {
             decision.liveSignature?.let { sig ->
                 synchronized(signatureLock) {
-                    if (recentSignatures.size >= SIGNATURE_BUFFER_SIZE) {
-                        recentSignatures.removeFirst()
+                    if (recentPoseSamples.size >= SIGNATURE_BUFFER_SIZE) {
+                        recentPoseSamples.removeFirst()
                     }
-                    recentSignatures.addLast(sig)
+                    recentPoseSamples.addLast(PoseSample(sig, decision.liveOrientation, nowMs))
                 }
             }
         }
-        val canCapture = calibrationMode && synchronized(signatureLock) { recentSignatures.size >= 2 }
+        val canCapture = calibrationMode && synchronized(signatureLock) { recentPoseSamples.size >= 2 }
 
         val triggered = decision.triggered
         if (triggered != null) {
@@ -1114,6 +1241,7 @@ class HandGestureTracker(
                         "Holding ${decision.detectedCandidate.label}..."
                     }
                 }
+                decision.rejection != null -> decision.rejection.hint
                 else -> "Hand tracked - show a gesture"
             }
             emitStatus(
@@ -1186,7 +1314,7 @@ class HandGestureTracker(
             }
         srcBmp.setPixels(pixels, 0, w, 0, 0, w, h)
 
-        return rotateBitmapIntoReused(srcBmp, rotationDeg, mirrorX = false, buffers = buffers)
+        return rotateBitmapIntoReused(srcBmp, rotationDeg, mirrorX = true, buffers = buffers)
     }
 
     private fun prepareUprightBitmapFromRgba(
@@ -1309,6 +1437,7 @@ class HandGestureTracker(
             activeSessionBuffers != null
         if (!hasResources) return
 
+        rejectionLog.drainSummary()?.let { Log.d(TAG, "Session summary: $it") }
         isStarted = false
         sessionSeq++
 
@@ -1324,23 +1453,34 @@ class HandGestureTracker(
             }
         }
 
-        // Release direct Camera2 headless resources if active
-        try {
-            captureSession?.close()
-        } catch (_: Throwable) {
-        }
+        // Release direct Camera2 headless resources if active. Stopping the frame listener is
+        // cheap, but CameraDevice.close() blocks for ~250 ms while the camera HAL flushes, and
+        // stop() is called from accessibility events on the main thread, so the closes run on
+        // the session's own camera thread below (after any frame it is processing).
+        val session = captureSession
         captureSession = null
-        try {
-            cameraDevice?.close()
-        } catch (_: Throwable) {
-        }
+        val device = cameraDevice
         cameraDevice = null
+        val reader = imageReader
+        imageReader = null
         try {
-            imageReader?.setOnImageAvailableListener(null, null)
-            imageReader?.close()
+            reader?.setOnImageAvailableListener(null, null)
         } catch (_: Throwable) {
         }
-        imageReader = null
+        val closeCamera = {
+            try {
+                session?.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                device?.close()
+            } catch (_: Throwable) {
+            }
+            try {
+                reader?.close()
+            } catch (_: Throwable) {
+            }
+        }
 
         val rec = recognizer
         recognizer = null
@@ -1355,6 +1495,8 @@ class HandGestureTracker(
         headlessHandler = null
 
         if (exec != null) {
+            // CameraX preview mode never opens the Camera2 objects above, so nothing to close here
+            closeCamera()
             try {
                 exec.execute {
                     closeRecognizerQuietly(rec)
@@ -1365,7 +1507,9 @@ class HandGestureTracker(
             }
             exec.shutdown()
         } else if (hHandler != null) {
-            val posted = hHandler.post {
+            // Front of the queue: release the camera before any queued frame callbacks
+            val posted = hHandler.postAtFrontOfQueue {
+                closeCamera()
                 closeRecognizerQuietly(rec)
                 buffersToFree?.recycleOnOwnerThread()
                 try {
@@ -1374,6 +1518,7 @@ class HandGestureTracker(
                 }
             }
             if (!posted) {
+                closeCamera()
                 closeRecognizerQuietly(rec)
                 try {
                     hThread?.quitSafely()
@@ -1381,6 +1526,7 @@ class HandGestureTracker(
                 }
             }
         } else {
+            closeCamera()
             closeRecognizerQuietly(rec)
             try {
                 hThread?.quitSafely()
@@ -1388,7 +1534,7 @@ class HandGestureTracker(
             }
         }
 
-        synchronized(signatureLock) { recentSignatures.clear() }
+        synchronized(signatureLock) { recentPoseSamples.clear() }
         detector.reset()
         motionGatePolicy.reset()
         emitStatus(finalStatus)

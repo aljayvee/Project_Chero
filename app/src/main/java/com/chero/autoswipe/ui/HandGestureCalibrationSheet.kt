@@ -74,12 +74,15 @@ import com.chero.autoswipe.data.SwitchAction
 import com.chero.autoswipe.engine.HandGestureDetector
 import com.chero.autoswipe.engine.HandGestureTrigger
 import com.chero.autoswipe.engine.HandLandmarkPoint
+import com.chero.autoswipe.service.CapturedCustomPose
+import com.chero.autoswipe.service.CustomPoseCaptureResult
 import com.chero.autoswipe.service.DeviceMemoryProfile
 import com.chero.autoswipe.service.HandGestureStatus
 import com.chero.autoswipe.service.HandGestureTracker
 import com.chero.autoswipe.service.SwipeGestureExecutor
 import com.chero.autoswipe.ui.theme.TabularNumberMedium
 import com.chero.autoswipe.ui.theme.cheroSemanticColors
+import kotlinx.coroutines.delay
 import java.util.UUID
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -112,7 +115,9 @@ fun HandGestureCalibrationSheet(
     var lockedTrigger by remember { mutableStateOf<HandGestureTrigger?>(null) }
 
     // Custom pose recording state
-    var pendingCustomSignature by remember { mutableStateOf<List<Float>?>(null) }
+    var isCapturingCustomPose by remember { mutableStateOf(false) }
+    var captureCountdownRemainingMs by remember { mutableIntStateOf(0) }
+    var pendingCapturedPose by remember { mutableStateOf<CapturedCustomPose?>(null) }
     var customPoseName by remember { mutableStateOf("") }
     var customPoseAction by remember { mutableStateOf(SwitchAction.NEXT_VIDEO) }
     var editingCustomPose by remember { mutableStateOf<CustomHandPose?>(null) }
@@ -128,7 +133,7 @@ fun HandGestureCalibrationSheet(
             onStatusChanged = { next ->
                 status = next
                 val cand = next.activeCandidate
-                if (cand != null && pendingCustomSignature == null) {
+                if (cand != null && pendingCapturedPose == null && !isCapturingCustomPose) {
                     lockedTrigger = cand
                 }
             }
@@ -150,6 +155,38 @@ fun HandGestureCalibrationSheet(
             customPoses = customPoses,
             allowDisabledInCalibration = true
         )
+    }
+
+    LaunchedEffect(isCapturingCustomPose) {
+        if (!isCapturingCustomPose) return@LaunchedEffect
+        tracker.clearPoseCaptureBuffer()
+        val totalMs = 1_500
+        val stepMs = 100
+        var remaining = totalMs
+        captureCountdownRemainingMs = remaining
+        while (remaining > 0) {
+            delay(stepMs.toLong())
+            remaining = (remaining - stepMs).coerceAtLeast(0)
+            captureCountdownRemainingMs = remaining
+        }
+        isCapturingCustomPose = false
+        when (val result = tracker.captureCurrentPose(existingPoses = CheroRepository.customHandPoses.value)) {
+            is CustomPoseCaptureResult.Success -> {
+                pendingCapturedPose = result.pose
+                customPoseName = "Custom pose ${CheroRepository.customHandPoses.value.size + 1}"
+                customPoseAction = SwitchAction.NEXT_VIDEO
+                SwipeGestureExecutor.triggerHoldReadyCue(context, CheroRepository.settings.value)
+            }
+            CustomPoseCaptureResult.NotEnoughFrames -> {
+                onShowMessage("Keep your hand clearly in view during the 1.5s countdown")
+            }
+            CustomPoseCaptureResult.UnsteadyHand -> {
+                onShowMessage("Hand moved too much. Hold your pose still during the countdown")
+            }
+            is CustomPoseCaptureResult.TooSimilarToExisting -> {
+                onShowMessage("Too similar to '${result.existingName}'. Try a more distinct pose")
+            }
+        }
     }
 
     DisposableEffect(lifecycleOwner, hasCameraPermission, previewViewRef) {
@@ -444,7 +481,7 @@ fun HandGestureCalibrationSheet(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Hold Palm Open, Peace Sign, 3-Finger Sign, Closed Palm, Pinch-In, or Pinch-Out in the camera view above to assign its action in one tap.",
+                                text = "Hold Palm Open, Peace Sign, 3-Finger Sign, Closed Palm, Thumb Up, Thumb Down, Pinch-In, or Pinch-Out in the camera view above to assign its action in one tap.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = scheme.onSurfaceVariant
                             )
@@ -455,25 +492,52 @@ fun HandGestureCalibrationSheet(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // Teach a custom hand pose via camera (accessibility for limited finger mobility)
-                val capturedSig = pendingCustomSignature
-                if (capturedSig == null) {
+                val capturedPose = pendingCapturedPose
+                if (isCapturingCustomPose) {
+                    val progress = (1f - (captureCountdownRemainingMs / 1_500f)).coerceIn(0f, 1f)
+                    CheroTonalGroup(contentPadding = PaddingValues(16.dp)) {
+                        Text(
+                            text = "Hold your pose still (${"%.1f".format(captureCountdownRemainingMs / 1_000f)}s)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = scheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Lower your tapping hand and hold the pose steady in view so Chero records its exact shape and angle.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = scheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            color = scheme.primary,
+                            trackColor = scheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        CheroSecondaryButton(
+                            text = "Cancel",
+                            onClick = {
+                                isCapturingCustomPose = false
+                                captureCountdownRemainingMs = 0
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else if (capturedPose == null) {
                     CheroSecondaryButton(
-                        text = if (status.canCaptureCustomPose) {
-                            "Save current pose as custom gesture"
+                        text = if (status.active) {
+                            "Record custom pose (1.5s countdown)"
                         } else {
-                            "Hold hand steady in view to save custom pose"
+                            "Starting camera..."
                         },
                         leadingIconRes = R.drawable.ic_lucide_hand,
-                        enabled = status.canCaptureCustomPose,
+                        enabled = status.active,
                         onClick = {
-                            val sig = tracker.captureCurrentPoseSignature()
-                            if (sig != null) {
-                                pendingCustomSignature = sig
-                                customPoseName = "Custom pose ${customPoses.size + 1}"
-                                customPoseAction = SwitchAction.NEXT_VIDEO
-                            } else {
-                                onShowMessage("Hold your hand steady for a moment first")
-                            }
+                            isCapturingCustomPose = true
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -486,7 +550,7 @@ fun HandGestureCalibrationSheet(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "3D hand shape captured. Name this pose and pick its action.",
+                            text = "3D hand shape and angle captured. Name this pose and pick its action.",
                             style = MaterialTheme.typography.bodySmall,
                             color = scheme.onSurfaceVariant
                         )
@@ -535,7 +599,7 @@ fun HandGestureCalibrationSheet(
                         ) {
                             CheroSecondaryButton(
                                 text = "Cancel",
-                                onClick = { pendingCustomSignature = null },
+                                onClick = { pendingCapturedPose = null },
                                 modifier = Modifier.weight(1f)
                             )
                             CheroPrimaryButton(
@@ -547,12 +611,14 @@ fun HandGestureCalibrationSheet(
                                         id = UUID.randomUUID().toString(),
                                         name = trimmed,
                                         action = customPoseAction,
-                                        signature = capturedSig,
-                                        createdAtMs = System.currentTimeMillis()
+                                        signature = capturedPose.signature,
+                                        createdAtMs = System.currentTimeMillis(),
+                                        orientationDx = capturedPose.orientationDx,
+                                        orientationDy = capturedPose.orientationDy
                                     )
                                     CheroRepository.addCustomHandPose(pose)
                                     lockedTrigger = HandGestureTrigger.Custom(pose)
-                                    pendingCustomSignature = null
+                                    pendingCapturedPose = null
                                     onShowMessage("Saved '$trimmed' -> ${customPoseAction.shortLabel}")
                                 },
                                 modifier = Modifier.weight(1f)
@@ -677,7 +743,7 @@ fun HandGestureCalibrationSheet(
             )
             Spacer(modifier = Modifier.height(8.dp))
             CheroSegmentedControl(
-                options = listOf("1 step per raise", "Hold to slide (Default)"),
+                options = listOf("1 step per raise", "Hold to slide"),
                 selectedIndex = if (settings.handVolumeHoldContinuous) 1 else 0,
                 onSelect = { idx ->
                     CheroRepository.updateSettings {
@@ -770,6 +836,8 @@ private fun resolveTriggerAction(
         HandGesture.PEACE_SIGN -> settings.handPeaceSignAction
         HandGesture.THREE_FINGER -> settings.handThreeFingerAction
         HandGesture.CLOSED_PALM -> settings.handClosedPalmAction
+        HandGesture.THUMB_UP -> settings.handThumbUpAction
+        HandGesture.THUMB_DOWN -> settings.handThumbDownAction
         HandGesture.PINCH_IN -> settings.handPinchInAction
         HandGesture.PINCH_OUT -> settings.handPinchOutAction
     }
@@ -784,6 +852,8 @@ private fun applyHandTriggerAction(trigger: HandGestureTrigger, action: SwitchAc
                 HandGesture.PEACE_SIGN -> current.copy(handPeaceSignAction = action)
                 HandGesture.THREE_FINGER -> current.copy(handThreeFingerAction = action)
                 HandGesture.CLOSED_PALM -> current.copy(handClosedPalmAction = action)
+                HandGesture.THUMB_UP -> current.copy(handThumbUpAction = action)
+                HandGesture.THUMB_DOWN -> current.copy(handThumbDownAction = action)
                 HandGesture.PINCH_IN -> current.copy(handPinchInAction = action)
                 HandGesture.PINCH_OUT -> current.copy(handPinchOutAction = action)
             }

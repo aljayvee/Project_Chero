@@ -161,6 +161,7 @@ fun CheroSecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     @DrawableRes leadingIconRes: Int? = null,
+    @DrawableRes trailingIconRes: Int? = null,
     enabled: Boolean = true
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -191,6 +192,14 @@ fun CheroSecondaryButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        if (trailingIconRes != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Icon(
+                painter = painterResource(trailingIconRes),
+                contentDescription = null,
+                modifier = Modifier.size(17.dp)
+            )
+        }
     }
 }
 
