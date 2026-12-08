@@ -5,9 +5,9 @@ package com.chero.autoswipe.engine
  *
  * Gesture frames arrive several times a second, so logging every rejected frame would flood
  * logcat. This logs a reason when it first appears (or changes), repeats it at most once per
- * [REPEAT_INTERVAL_MS] while it persists, and keeps per-session counts for a one-line summary
- * when the camera session ends. Thread-safe: frames are recorded on the camera thread while the
- * summary is usually taken on the main thread.
+ * [REPEAT_INTERVAL_MS] while it persists, and keeps per-session counts that [drain] returns as
+ * [HandGestureSessionStats] when the camera session ends. Thread-safe: frames are recorded on the
+ * camera thread while the session is usually drained on the main thread.
  */
 class HandGestureRejectionLog {
 
@@ -62,26 +62,24 @@ class HandGestureRejectionLog {
     }
 
     /**
-     * Returns a one-line summary of this session and clears it, or null if the hand model never
-     * ran. Example: "triggers=1, accepted=12, noHand=40, frameMs avg=85 max=240 n=52,
-     * rejected: HAND_TOO_FAR=9, NOT_UPRIGHT=3".
+     * Returns this session's counts and clears them, or null if the hand model never ran
+     * (nothing worth keeping).
      */
     @Synchronized
-    fun drainSummary(): String? {
-        val rejected = counts.values.sum()
-        val summary = if (acceptedFrames == 0 && rejected == 0 && framesTimed == 0) {
+    fun drain(endedAtMs: Long): HandGestureSessionStats? {
+        val stats = if (acceptedFrames == 0 && counts.isEmpty() && framesTimed == 0) {
             null
         } else {
-            val parts = counts.entries
-                .sortedByDescending { it.value }
-                .joinToString(", ") { "${it.key.name}=${it.value}" }
-            buildString {
-                append("triggers=$triggers, accepted=$acceptedFrames, noHand=$noHandFrames")
-                if (framesTimed > 0) {
-                    append(", frameMs avg=${frameMsTotal / framesTimed} max=$frameMsMax n=$framesTimed")
-                }
-                if (parts.isNotEmpty()) append(", rejected: ").append(parts)
-            }
+            HandGestureSessionStats(
+                endedAtMs = endedAtMs,
+                triggers = triggers,
+                acceptedFrames = acceptedFrames,
+                noHandFrames = noHandFrames,
+                framesTimed = framesTimed,
+                frameMsTotal = frameMsTotal,
+                frameMsMax = frameMsMax,
+                rejections = LinkedHashMap(counts)
+            )
         }
         counts.clear()
         acceptedFrames = 0
@@ -92,6 +90,9 @@ class HandGestureRejectionLog {
         frameMsMax = 0L
         lastLoggedReason = null
         lastLoggedMs = 0L
-        return summary
+        return stats
     }
+
+    /** One-line summary for logcat, then clears; see [HandGestureSessionStats.toLogLine]. */
+    fun drainSummary(): String? = drain(endedAtMs = 0L)?.toLogLine()
 }

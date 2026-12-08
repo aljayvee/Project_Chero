@@ -60,6 +60,30 @@ class HandGestureRejectionLogTest {
     }
 
     @Test
+    fun drainReturnsSessionStatsAndClears() {
+        val log = HandGestureRejectionLog()
+        log.recordNoHand()
+        log.record(HandGestureRejection.HAND_TOO_FAR, triggered = false, nowMs = 1_000L)
+        log.record(null, triggered = true, nowMs = 1_100L)
+        log.recordFrameTime(90L)
+
+        assertEquals(
+            HandGestureSessionStats(
+                endedAtMs = 42L,
+                triggers = 1,
+                acceptedFrames = 1,
+                noHandFrames = 1,
+                framesTimed = 1,
+                frameMsTotal = 90L,
+                frameMsMax = 90L,
+                rejections = mapOf(HandGestureRejection.HAND_TOO_FAR to 1)
+            ),
+            log.drain(endedAtMs = 42L)
+        )
+        assertNull(log.drain(endedAtMs = 43L))
+    }
+
+    @Test
     fun sessionWithNoHandSeenHasNoSummary() {
         val log = HandGestureRejectionLog()
         log.recordNoHand()

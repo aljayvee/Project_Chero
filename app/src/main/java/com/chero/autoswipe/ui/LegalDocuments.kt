@@ -186,7 +186,8 @@ object LegalContent {
                 "• Skip statistics: total skips, today's skips, daily counts for the last 7 days, and counts by type of skip.\n" +
                 "• Recent activity: up to 60 log entries (for example, skips, rule changes, and apps opened from Chero). Entries older than 7 days are removed.\n" +
                 "• Consent record: the policy version you accepted and when, and whether you finished the welcome tour.\n" +
-                "• Custom hand poses: if you record one, its name, the action you chose, and 10 numbers describing the shape of your hand. No photo of your hand is saved. Custom hand poses are excluded from Android device backup.\n\n" +
+                "• Custom hand poses: if you record one, its name, the action you chose, and 10 numbers describing the shape of your hand. No photo of your hand is saved. Custom hand poses are excluded from Android device backup.\n" +
+                "• Hand gesture stats: for each time the hand-gesture camera runs, when it ended and counts only (gestures triggered, camera frames with and without a hand, why hands did not count, and how long frames took). No pictures or hand shapes. Up to 100 sessions from the last 7 days, excluded from Android device backup. Copy in the Activity tab puts these counts on your clipboard so you can send them yourself.\n\n" +
                 "Recently captured screen words (up to 40, shown in Teach Chero a new ad) are kept in memory only and clear when the app process stops."
         ),
         LegalSection(
@@ -203,7 +204,7 @@ object LegalContent {
         ),
         LegalSection(
             heading = "10. How Long Data Is Kept",
-            body = "Snapshots and camera frames are discarded immediately. Custom hand poses stay until you delete them. Captured screen words clear when the app process stops. Activity log entries are kept for up to 7 days (60 entries at most) or until you clear the log. Settings, rules, statistics, and your consent record stay until you change them, clear Chero's storage, or uninstall Chero. Copies in your device backup or exported files follow the rules of wherever they are stored."
+            body = "Snapshots and camera frames are discarded immediately. Custom hand poses stay until you delete them. Captured screen words clear when the app process stops. Activity log entries are kept for up to 7 days (60 entries at most) or until you clear the log. Hand gesture stats are kept for up to 7 days (100 sessions at most) or until you clear them. Settings, rules, statistics, and your consent record stay until you change them, clear Chero's storage, or uninstall Chero. Copies in your device backup or exported files follow the rules of wherever they are stored."
         ),
         LegalSection(
             heading = "11. Your Choices and Controls",

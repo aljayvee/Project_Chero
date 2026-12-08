@@ -40,6 +40,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import com.chero.autoswipe.data.CheroRepository
 import com.chero.autoswipe.data.CustomHandPose
 import com.chero.autoswipe.data.HandGesture
 import com.chero.autoswipe.data.HandGestureSensitivity
@@ -1437,7 +1438,11 @@ class HandGestureTracker(
             activeSessionBuffers != null
         if (!hasResources) return
 
-        rejectionLog.drainSummary()?.let { Log.d(TAG, "Session summary: $it") }
+        rejectionLog.drain(System.currentTimeMillis())?.let { stats ->
+            Log.d(TAG, "Session summary: ${stats.toLogLine()}")
+            // The setup screen's live preview is practice, not real use, so only real sessions count
+            if (!calibrationMode) CheroRepository.recordHandGestureSession(stats)
+        }
         isStarted = false
         sessionSeq++
 

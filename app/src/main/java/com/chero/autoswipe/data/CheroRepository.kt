@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.util.AtomicFile
+import com.chero.autoswipe.engine.HandGestureSessionStats
 import com.chero.autoswipe.engine.SleepTimerPolicy
 import com.chero.autoswipe.engine.TapHeatPoint
 import com.chero.autoswipe.engine.VisualTargetRule
@@ -11,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import java.io.File
 import java.time.LocalDate
 import java.util.concurrent.Executors
@@ -146,6 +148,10 @@ object CheroRepository {
     private val _customHandPoses = MutableStateFlow<List<CustomHandPose>>(emptyList())
     val customHandPoses: StateFlow<List<CustomHandPose>> = _customHandPoses.asStateFlow()
 
+    /** Recent hand-gesture camera sessions, oldest first (see [HandGestureStatsStore]). */
+    private val _handGestureSessions = MutableStateFlow<List<HandGestureSessionStats>>(emptyList())
+    val handGestureSessions: StateFlow<List<HandGestureSessionStats>> = _handGestureSessions.asStateFlow()
+
     private val _tapHeatPoints = MutableStateFlow<List<TapHeatPoint>>(emptyList())
     val tapHeatPoints: StateFlow<List<TapHeatPoint>> = _tapHeatPoints.asStateFlow()
 
@@ -208,6 +214,7 @@ object CheroRepository {
         _visualTargets.value = VisualTargetStore.loadTargets(context.applicationContext)
         _tapHeatPoints.value = VisualTargetStore.loadTapHeatPoints(context.applicationContext)
         _customHandPoses.value = CustomHandPoseStore.loadPoses(context.applicationContext)
+        _handGestureSessions.value = HandGestureStatsStore.load(context.applicationContext, System.currentTimeMillis())
         loadSavedLog(context)
     }
 
@@ -649,6 +656,35 @@ object CheroRepository {
             .takeLast(VisualTargetStore.MAX_HEAT_POINTS)
         _tapHeatPoints.value = updated
         appContext?.let { VisualTargetStore.saveTapHeatPoints(it, updated) }
+    }
+
+    fun recordHandGestureSession(stats: HandGestureSessionStats) {
+        val updated = _handGestureSessions.updateAndGet { current ->
+            HandGestureStatsStore.prune(current + stats, System.currentTimeMillis())
+        }
+        saveHandGestureSessions(updated)
+    }
+
+    fun clearHandGestureSessions() {
+        _handGestureSessions.value = emptyList()
+        saveHandGestureSessions(emptyList())
+    }
+
+    fun restoreHandGestureSessions(sessions: List<HandGestureSessionStats>) {
+        if (sessions.isEmpty()) return
+        val updated = _handGestureSessions.updateAndGet { current ->
+            HandGestureStatsStore.prune((sessions + current).distinct(), System.currentTimeMillis())
+        }
+        saveHandGestureSessions(updated)
+    }
+
+    /** Called when a camera session ends, often on the main thread, so the file write runs elsewhere. */
+    private fun saveHandGestureSessions(sessions: List<HandGestureSessionStats>) {
+        val ctx = appContext ?: return
+        try {
+            logWriter.execute { HandGestureStatsStore.save(ctx, sessions) }
+        } catch (_: Throwable) {
+        }
     }
 
     fun setPendingVisualCapture(capture: PendingVisualCapture?) {

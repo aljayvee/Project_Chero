@@ -105,6 +105,7 @@ fun CheroApp() {
     val capturedTexts by CheroRepository.capturedTexts.collectAsState()
     val visualTargets by CheroRepository.visualTargets.collectAsState()
     val tapHeatPoints by CheroRepository.tapHeatPoints.collectAsState()
+    val handGestureSessions by CheroRepository.handGestureSessions.collectAsState()
     val pendingVisualCapture by CheroRepository.pendingVisualCapture.collectAsState()
     val skipBreakdown by CheroRepository.skipBreakdown.collectAsState()
     val neverSkipTeachRequest by CheroRepository.neverSkipTeachRequest.collectAsState()
@@ -368,6 +369,8 @@ fun CheroApp() {
                                         logs = logs,
                                         skipBreakdown = skipBreakdown,
                                         tapHeatPoints = tapHeatPoints,
+                                        handGestureEnabled = settings.handGestureEnabled,
+                                        handGestureSessions = handGestureSessions,
                                         listState = activityListState,
                                         onShowSnackbar = showSnackbar
                                     )
